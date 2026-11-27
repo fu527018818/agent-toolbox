@@ -6,19 +6,20 @@ import { defaultConnectionFile } from './skills/claude-consult/scripts/consult.m
 
 const sources = fileURLToPath(new URL('./skills/', import.meta.url));
 const developmentSkills = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'tidy-code'];
-const codexSkills = [...developmentSkills, 'claude-consult', 'claude-web'];
+const codexClaudeSkills = ['claude-consult', 'claude-web'];
 const antigravitySkills = [...developmentSkills, 'codex-worker'];
 const codexHome = process.env.CODEX_HOME || path.join(homedir(), '.codex');
 const profiles = {
-  codex: { type: 'symlink', directory: path.join(codexHome, 'skills'), skills: codexSkills },
+  codex: { type: 'symlink', directory: path.join(codexHome, 'skills'), skills: developmentSkills },
+  'codex-claude': { type: 'symlink', directory: path.join(codexHome, 'skills'), skills: codexClaudeSkills },
   cursor: { type: 'symlink', directory: path.join(homedir(), '.cursor', 'skills'), skills: developmentSkills },
   claude: { type: 'symlink', directory: path.join(homedir(), '.claude', 'skills'), skills: developmentSkills },
   antigravity: { type: 'skills-json', file: path.join(homedir(), '.gemini', 'config', 'skills.json'), skills: antigravitySkills }
 };
 const requested = process.argv.slice(2);
-const selected = requested.length ? [...new Set(requested)] : ['codex', 'cursor'];
+const selected = requested.length ? [...new Set(requested)] : ['codex'];
 for (const name of selected) {
-  if (!profiles[name]) throw new Error('Usage: node install.mjs [codex] [cursor] [claude] [antigravity]');
+  if (!profiles[name]) throw new Error('Usage: node install.mjs [codex] [codex-claude] [cursor] [claude] [antigravity]');
 }
 const stamp = new Date().toISOString().replaceAll(':', '-');
 
@@ -29,7 +30,7 @@ async function info(target) {
 
 // Keep machine configuration outside linked source directories.
 const legacyConnection = path.join(codexHome, 'skills', 'claude-consult', 'connection.json');
-if (selected.includes('codex') && !await info(defaultConnectionFile) && await info(legacyConnection)) {
+if (selected.includes('codex-claude') && !await info(defaultConnectionFile) && await info(legacyConnection)) {
   await fs.mkdir(path.dirname(defaultConnectionFile), { recursive: true });
   await fs.copyFile(legacyConnection, defaultConnectionFile, fs.constants.COPYFILE_EXCL);
   await fs.chmod(defaultConnectionFile, 0o600);

@@ -26,10 +26,11 @@ test('link selected skills, preserve local data, and repeat without replacing li
     await fs.mkdir(path.dirname(antigravitySkillsJson), { recursive: true });
     await fs.writeFile(antigravitySkillsJson, JSON.stringify({ entries: [{ path: '~/personal-skills' }] }, null, 2));
     const invoke = () => JSON.parse(execFileSync(process.execPath,
-      [path.join(repository, 'install.mjs'), 'codex', 'cursor', 'claude', 'antigravity'],
+      [path.join(repository, 'install.mjs'), 'codex', 'codex-claude', 'cursor', 'claude', 'antigravity'],
       { env: environment, windowsHide: true, encoding: 'utf8' }));
     const first = invoke();
-    assert.equal(first.linked.filter(x => x.agent === 'codex').length, 7);
+    assert.equal(first.linked.filter(x => x.agent === 'codex').length, 5);
+    assert.equal(first.linked.filter(x => x.agent === 'codex-claude').length, 2);
     assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 5);
     assert.equal(first.linked.filter(x => x.agent === 'claude').length, 5);
     assert.equal(first.configured.length, 1);
@@ -52,7 +53,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(agyConfig.entries[1].include_only.includes('claude-consult'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-web'), false);
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);
-    assert.deepEqual(JSON.parse(await fs.readFile(path.join(first.backups.codex, 'claude-consult', 'connection.json'), 'utf8')), config);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(first.backups['codex-claude'], 'claude-consult', 'connection.json'), 'utf8')), config);
     config.host = 'updated.invalid';
     await fs.writeFile(first.connectionFile, JSON.stringify(config));
     const repeated = invoke();
@@ -60,6 +61,21 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(repeated.configured, undefined);
     assert.equal(repeated.backups, undefined);
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);
+  } finally {
+    if (path.dirname(fixture) !== path.resolve(os.tmpdir())) throw new Error('Unexpected fixture cleanup path.');
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+ test('default installs only the five Codex development skills', async () => {
+  const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-toolbox-default-'));
+  try {
+    const repository = fileURLToPath(new URL('../', import.meta.url));
+    const environment = { ...process.env, HOME: fixture, USERPROFILE: fixture, CODEX_HOME: path.join(fixture, 'codex') };
+    const result = JSON.parse(execFileSync(process.execPath, [path.join(repository, 'install.mjs')], { env: environment, windowsHide: true, encoding: 'utf8' }));
+    assert.equal(result.linked.length, 5);
+    assert.ok(result.linked.every(item => item.agent === 'codex' && !item.skill.startsWith('claude-')));
+    assert.equal(await fs.lstat(path.join(fixture, '.cursor')).catch(e => e.code), 'ENOENT');
   } finally {
     if (path.dirname(fixture) !== path.resolve(os.tmpdir())) throw new Error('Unexpected fixture cleanup path.');
     await fs.rm(fixture, { recursive: true, force: true });

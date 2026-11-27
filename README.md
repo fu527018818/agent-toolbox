@@ -1,6 +1,6 @@
 # agent-toolbox
 
-个人 Agent 技能与服务器配套程序。仓库位于 `D:\code\agent-toolbox`，GitHub 仓库为 [so11y/agent-toolbox](https://github.com/so11y/agent-toolbox)。
+个人 Agent 技能与服务器配套程序。仓库位于 `D:\project\agent-toolbox`，GitHub 仓库为 [fu527018818/agent-toolbox](https://github.com/fu527018818/agent-toolbox)。
 
 ## 目录归属
 
@@ -55,21 +55,21 @@ Caveman、Find Skills、Codex 自带的 `.system` 技能和插件缓存不在本
 从仓库根目录执行：
 
 ```powershell
-node install.mjs codex cursor
+node install.mjs codex
 ```
 
 安装器给完整技能目录建立链接：Windows 使用 Junction，其他系统使用目录符号链接。修改仓库文件后，工具通过链接读取同一份源码；通过链接编辑也会修改仓库。
 
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 七个技能（不含 `codex-worker`）；本机入口为 `D:\codex\home\skills` |
+| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 五个通用开发技能 |
 | Cursor | `~/.cursor/skills/` | 表中的五个开发技能 |
 | 本地 Claude | `~/.claude/skills/` | 五个开发技能；显式运行 `node install.mjs claude` 安装 |
 | Antigravity | `~/.gemini/config/skills.json` | 五个开发技能 + `codex-worker`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
 
-省略参数时安装 Codex 和 Cursor。原有同名目录移到各工具真实配置目录中的 `skill-backups/<时间>/`，与技能入口位于同一磁盘并处于扫描目录之外；其他技能、`.system` 和插件保持原位。重复执行会保留正确的链接。移动仓库后重新运行安装器，更新链接目标。
+省略参数时仅安装 Codex 的五个通用技能。需要 Cursor 时显式运行 `node install.mjs cursor`；需要 Claude 相关的 Codex 技能时运行 `node install.mjs codex-claude`。原有同名目录移到各工具真实配置目录中的 `skill-backups/<时间>/`，与技能入口位于同一磁盘并处于扫描目录之外；其他技能、`.system` 和插件保持原位。重复执行会保留正确的链接。移动仓库后重新运行安装器，更新链接目标。
 
-`claude-consult` 的本机连接配置保存在 `~/.config/agent-toolbox/claude-consult.json`，独立于仓库与链接。首次安装会从旧 Codex 技能目录中的 `connection.json` 迁移配置，保留已有的新配置。新机器使用 `skills/claude-consult/connection.example.json` 填写该文件，设置 SSH 地址、用户、可执行文件和私钥路径；私钥单独保管。运行接口的 `configFile` 参数和服务器部署命令的可选参数可指定其他配置文件。
+`claude-consult` 的本机连接配置保存在 `~/.config/agent-toolbox/claude-consult.json`，独立于仓库与链接。显式安装 `codex-claude` 时会从旧 Codex 技能目录中的 `connection.json` 迁移配置，保留已有的新配置。新机器使用 `skills/claude-consult/connection.example.json` 填写该文件，设置 SSH 地址、用户、可执行文件和私钥路径；私钥单独保管。运行接口的 `configFile` 参数和服务器部署命令的可选参数可指定其他配置文件。
 
 `claude-web` 使用随附的 `scripts/vnc.cjs` 操作现有 noVNC 桌面，需要 Node.js 22+ 和 Chrome/Edge/Chromium，无需额外 npm 包。
 
@@ -82,7 +82,7 @@ node install.mjs codex cursor
 
 ## 服务器安装
 
-服务器使用运行 Claude 的普通用户，需要 Linux、Python 3 和已登录的 Claude CLI。本地从仓库根目录执行：
+以下为保留的可选功能，目前不需要使用 Claude 时无需部署。服务器使用运行 Claude 的普通用户，需要 Linux、Python 3 和已登录的 Claude CLI。本地从仓库根目录执行：
 
 ```powershell
 node server/deploy.mjs
@@ -125,7 +125,7 @@ python3 server/tests/remote_stop_test.py
 
 ## 云桌面
 
-`cloud-desktop/open-cloud-desktop.cmd` 调用同目录的 PowerShell 脚本。它使用本机 `~/.ssh/reverse_tunnel_ed25519` 建立 SSH 隧道，将本地 `127.0.0.1:16080` 转发到服务器的 `127.0.0.1:6080`。脚本保留 SSH 主机密钥检查，新机器需先核验服务器指纹。
+此功能保留了上游作者的服务器地址和账户，配置为自己的服务器前不要运行。`cloud-desktop/open-cloud-desktop.cmd` 调用同目录的 PowerShell 脚本。它使用本机 `~/.ssh/reverse_tunnel_ed25519` 建立 SSH 隧道，将本地 `127.0.0.1:16080` 转发到服务器的 `127.0.0.1:6080`。脚本保留 SSH 主机密钥检查，新机器需先核验服务器指纹。
 
 仓库版启动链接已移除内嵌桌面密码。浏览器打开后手动输入自己的桌面密码；本机桌面文件夹中的原件未作改动。`接続情報.example.txt` 的密码字段只有占位值。更换服务器时需同步调整脚本和连接配置。
 
@@ -133,6 +133,6 @@ python3 server/tests/remote_stop_test.py
 
 本仓库不保存 SSH 私钥、桌面密码、Linux/sudo 密码、GitHub 令牌、应用登录凭据、会话数据或隧道日志。服务器地址、用户名和私钥文件路径本身不能用于完成 SSH 身份验证。
 
-2026-11-04 只读检查时，服务器 SSH 仍同时提供 `publickey,password` 认证；VNC/noVNC 监听在服务器回环地址。因此，仅取得本仓库没有提供登录凭据，但“没有私钥就一定无法登录”并不成立：有效的 SSH 密码也能用于认证。本次未修改服务器认证设置。
+上游服务器的历史状态不代表你自己的环境；使用远程功能前应检查自己的服务器配置。
 
-GitHub 仓库已设为私有。原仓库当前目录已替换，Git 提交历史保留；私有化和删除当前文件不会撤回以前已经被下载的副本。
+仓库可见性和提交历史以你自己的 GitHub 仓库设置为准。
