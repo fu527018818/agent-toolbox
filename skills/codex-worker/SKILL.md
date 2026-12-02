@@ -48,7 +48,7 @@ Read [references/usage.md](references/usage.md) for full options and examples. A
   "cwd": "D:/path/to/repo",
   "prompt": "Inspect src/auth/ and list every entry point that mutates session state, with file paths and line numbers."
 }
-'@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
+'@ | node "D:/project/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
 
 Resolve `scripts/run-codex.mjs` relative to this skill's directory. The wrapper waits until Codex finishes naturally with no kill timeout, then prints a single compact JSON summary (`ok`, `mode`, `exitCode`, `sessionId`, `durationMs`, `lastMessage`, `usage`, `errors`). Never wrap `run-codex.mjs` in an artificial short kill timeout (such as 240s or 300s), and never downgrade `execute` or `resume` below `max` merely because a run takes several minutes—let it run to completion and judge by `ok` and `exitCode`.

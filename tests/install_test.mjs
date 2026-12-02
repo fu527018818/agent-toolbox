@@ -35,7 +35,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(first.linked.filter(x => x.agent === 'claude').length, 5);
     assert.equal(first.configured.length, 1);
     assert.equal(first.configured[0].agent, 'antigravity');
-    assert.equal(first.configured[0].skills.length, 6);
+    assert.equal(first.configured[0].skills.length, 7);
     for (const item of first.linked) {
       assert.equal(await fs.realpath(item.target), await fs.realpath(item.source));
       assert.equal((await fs.lstat(item.target)).isSymbolicLink(), true);
@@ -50,6 +50,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(agyConfig.entries.length, 2);
     assert.deepEqual(agyConfig.entries[0], { path: '~/personal-skills' });
     assert.equal(agyConfig.entries[1].include_only.includes('codex-worker'), true);
+    assert.equal(agyConfig.entries[1].include_only.includes('dev-workflow'), true);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-consult'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-web'), false);
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);

@@ -1,6 +1,6 @@
 # Codex Worker Usage
 
-`scripts/run-codex.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. It uses only Node.js built-ins and invokes the local `codex` CLI (`CODEX_BIN` overrides the executable name).
+`scripts/run-codex.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. It uses only Node.js built-ins and invokes the local `codex` CLI (`CODEX_BIN` overrides the executable name; on Windows, if `codex` is not on `PATH`, it automatically falls back to Codex Desktop's bundled `app/resources/codex.exe`).
 
 ## Request fields
 
@@ -45,7 +45,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
   "effort": "medium",
   "prompt": "Read src/sync/ and list every place where network retries happen, with file paths, line numbers, and stop conditions."
 }
-'@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
+'@ | node "D:/project/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
 
 ### 2. Bounded edit and test run (`execute`)
@@ -57,7 +57,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
   "cwd": "D:/code/my-app",
   "prompt": "In src/parser.ts only, replace the manual query-string loop with URLSearchParams while preserving duplicate keys. Do not edit other source files. Run `npm test` and report the exact command and exit code."
 }
-'@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
+'@ | node "D:/project/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
 
 ### 3. Independent diff review (`review`)
@@ -70,7 +70,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
   "review": { "uncommitted": true },
   "prompt": "Check for regressions, missing error propagation, or unintended API changes. Skip style nits."
 }
-'@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
+'@ | node "D:/project/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
 
 ### 4. Multi-turn follow-up (`persist` + `resume`)
@@ -85,7 +85,7 @@ First call with `"persist": true` and capture `sessionId` from the JSON response
   "sessionId": "<exact-session-id-from-step-1>",
   "prompt": "Now update tests/parser.test.ts to cover empty values and rerun `npm test`."
 }
-'@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
+'@ | node "D:/project/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
 
 ## Response shape
