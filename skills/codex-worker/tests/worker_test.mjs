@@ -10,14 +10,17 @@ import {
   RELAY_MODELS,
   WORKER_PREAMBLE,
   buildCodexInvocation,
+  buildWindowsDeveloperGuidance,
   discoverActiveProvider,
   discoverConfigSuppressions,
   formatProgressEvent,
+  normalizeEffortForModel,
   parseJsonlOutput,
   readExistingDeveloperInstructions,
   resolveCodexBin,
   resolveModel,
-  runCodex
+  runCodex,
+  withRipgrepOnPath
 } from '../scripts/run-codex.mjs';
 
 test('discoverConfigSuppressions finds plugins and mcp servers without touching config.toml', async () => {
@@ -341,18 +344,40 @@ test('relay vs direct provider detection and model alias switching', async () =>
     const relayDefault = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping' }, env);
     assert.equal(relayDefault.isRelay, true);
     assert.equal(relayDefault.model, 'deepseek-v4.1-flash-1017');
+    assert.equal(relayDefault.effort, 'max');
+    assert.equal(relayDefault.requestedEffort, 'ultra');
+    assert.equal(relayDefault.effortAdjusted, true);
+    assert.ok(relayDefault.args.includes('model_reasoning_effort="max"'));
     assert.equal(relayDefault.serviceTier, null);
     assert.equal(relayDefault.args.some(arg => arg.startsWith('service_tier=')), false);
     assert.deepEqual(relayDefault.availableModels, RELAY_MODELS);
 
+    const relayDeepSeekExplicitTier = buildCodexInvocation({
+      mode: 'analyze',
+      cwd: tmp,
+      prompt: 'Ping',
+      model: 'deepseek',
+      effort: 'medium',
+      serviceTier: 'ultrafast'
+    }, env);
+    assert.equal(relayDeepSeekExplicitTier.effort, 'high');
+    assert.equal(relayDeepSeekExplicitTier.serviceTier, null);
+    assert.equal(relayDeepSeekExplicitTier.args.some(arg => arg.startsWith('service_tier=')), false);
+
     const relay61 = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping', model: '6.1' }, env);
     assert.equal(relay61.model, 'gpt-6.1-sol');
+    assert.equal(relay61.effort, 'ultra');
+    assert.equal(relay61.effortAdjusted, false);
     assert.equal(relay61.serviceTier, null);
     assert.equal(relay61.args[relay61.args.indexOf('-m') + 1], 'gpt-6.1-sol');
     assert.equal(relay61.args.some(arg => arg.startsWith('service_tier=')), false);
 
     assert.equal(resolveModel('deepseek', true), 'deepseek-v4.1-flash-1017');
     assert.equal(resolveModel('sol', true), 'gpt-6.1-sol');
+    assert.equal(normalizeEffortForModel('gpt-6.2-astra', 'ultra'), 'ultra');
+    assert.equal(normalizeEffortForModel('deepseek-v4.1-flash-1017', 'ultra'), 'max');
+    assert.equal(normalizeEffortForModel('deepseek-v4.1-flash-1017', 'medium'), 'high');
+    assert.equal(normalizeEffortForModel('deepseek-v4.1-flash-1017', 'low'), 'low');
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -428,6 +453,51 @@ test('runCodex emits progress lines when enabled and stays silent when progress:
     );
     assert.equal(silentRes.ok, true);
     assert.deepEqual(silentLines, []);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('withRipgrepOnPath appends sibling rg.exe dir on Windows without mutating input env', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-rg-'));
+  try {
+    const codexExe = path.join(tmp, 'codex.exe');
+    const rgExe = path.join(tmp, 'rg.exe');
+    await fs.writeFile(codexExe, '');
+    await fs.writeFile(rgExe, '');
+
+    const baseEnv = { Path: 'C:\\Windows\\System32' };
+    const updated = withRipgrepOnPath(baseEnv, codexExe, { platform: 'win32', checkPath: false });
+    assert.notEqual(updated, baseEnv);
+    assert.equal(baseEnv.Path, 'C:\\Windows\\System32');
+    assert.equal(updated.Path, `C:\\Windows\\System32;${tmp}`);
+
+    // Deduplicates if already present (case-insensitive)
+    const dedup = withRipgrepOnPath({ Path: `C:\\Windows\\System32;${tmp.toUpperCase()}` }, codexExe, {
+      platform: 'win32',
+      checkPath: false
+    });
+    assert.equal(dedup.Path, `C:\\Windows\\System32;${tmp.toUpperCase()}`);
+
+    // Non-Windows leaves env untouched
+    assert.equal(withRipgrepOnPath(baseEnv, codexExe, { platform: 'linux', checkPath: false }), baseEnv);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildCodexInvocation injects Windows guidance only into developer_instructions on win32', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-win-'));
+  const env = { ...process.env, CODEX_HOME: tmp };
+  try {
+    const winInv = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Check.', platform: 'win32' }, env);
+    const winDevInst = JSON.parse(winInv.args.find(a => a.startsWith('developer_instructions=')).slice('developer_instructions='.length));
+    assert.ok(winDevInst.includes(buildWindowsDeveloperGuidance()));
+    assert.equal(winInv.stdinPrompt.includes('Windows shell & search rules:'), false);
+
+    const linuxInv = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Check.', platform: 'linux' }, env);
+    const linuxDevInst = JSON.parse(linuxInv.args.find(a => a.startsWith('developer_instructions=')).slice('developer_instructions='.length));
+    assert.equal(linuxDevInst.includes('Windows shell & search rules:'), false);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

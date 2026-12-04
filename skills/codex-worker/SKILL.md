@@ -36,16 +36,16 @@ Pair Gemini (lead / user communicator / final judge) with local Codex CLI (prima
   - **Strict precedence**: `(1) explicit goals, scope, boundaries, and user/Gemini decisions in the prompt > (2) repository AGENTS.md > (3) skills (SKILL.md)`. Skills guide *how* Codex executes and self-checks within bounds; they must never widen scope or override settled decisions.
   - Codex must self-check before finishing (review its own diff, run relevant lint/type/test/build checks) and stop to escalate ambiguities or conflicts with options instead of guessing.
   - Pass `keepSkills: false` only when you intentionally want strict no-skills mechanical isolation (in that case, Gemini must read `AGENTS.md` and every required `SKILL.md` itself and distill concrete constraints into the prompt).
-- **Hard concurrency cap of 2 (prefer serial = 1).** Default to 1 active Codex process at a time when tasks are sequential, dependent, or touch the same files. When two tasks are genuinely independent (such as disjoint read-only sweeps or isolated `--worktree` edits), you may run up to **2** Codex processes concurrently—never exceed 2, to avoid account rate limits or risk-control flags.
+- **Hard concurrency cap of 2 (prefer serial = 1; keep local relays at 1).** Default to 1 active Codex process at a time when tasks are sequential, dependent, touch the same files, or run over a local relay (`provider !== "openai"`, where concurrent heavy runs easily trigger 504/capacity errors). Only on direct `openai` (or genuinely disjoint lightweight work) may you run up to **2** Codex processes concurrently—never exceed 2.
 - **No recursive delegation.** Never let Codex invoke `codex-worker`, `claude-consult`, `claude-web`, or nested agent sessions.
 
 ## Modes & model selection
 
-All modes default to effort `ultra`. Model and speed tier adapt to the active `model_provider` in `$CODEX_HOME/config.toml`:
+All modes default to the model's highest reasoning effort (`ultra` for GPT-6.x; automatically normalized to `max` for `deepseek*` models, which support `low`/`high`/`max`). Model and speed tier adapt to the active `model_provider` in `$CODEX_HOME/config.toml`:
 
-- **Direct (`provider === "openai"`)**: defaults to `gpt-6.2-astra` with `service_tier="priority"` (Fast / 2x speed).
-- **Relay (`provider !== "openai"`, e.g. `codex_local_access`)**: omits `service_tier` by default (to avoid relay priority-queue hangs) and supports 2 selectable models:
-  1. `deepseek-v4.1-flash-1017` (default; alias: `deepseek`)
+- **Direct (`provider === "openai"`)**: defaults to `gpt-6.2-astra` with `service_tier="priority"` (Fast / 2x speed) and `effort="ultra"`.
+- **Relay (`provider !== "openai"`, e.g. `codex_local_access`)**: omits `service_tier` by default (to avoid relay priority-queue hangs; never modifies host `config.toml`) and supports 2 selectable models:
+  1. `deepseek-v4.1-flash-1017` (default; alias: `deepseek`; normalizes `ultra` -> `max` and ignores unsupported `serviceTier`)
   2. `gpt-6.1-sol` (secondary; aliases: `6.1`, `sol`)
 
 Pass `"model"` (full name or alias) to switch immediately for any call. Choose the mode that fits the task:
@@ -72,7 +72,7 @@ Read [references/usage.md](references/usage.md) for full options and examples. A
 '@ | node "D:/project/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
 
-Resolve `scripts/run-codex.mjs` relative to this skill's directory. The wrapper waits until Codex finishes naturally with no kill timeout, then prints a single compact JSON summary (`ok`, `mode`, `model`, `effort`, `serviceTier`, `exitCode`, `sessionId`, `durationMs`, `lastMessage`, `usage`, `errors`). Never wrap `run-codex.mjs` in an artificial short kill timeout (such as 240s or 300s), and never downgrade default effort below `ultra` merely because a run takes several minutes—let it run to completion and judge by `ok` and `exitCode`.
+Resolve `scripts/run-codex.mjs` relative to this skill's directory. On Windows, the wrapper automatically appends `rg.exe` (such as Codex Desktop's bundled `app/resources/rg.exe` or `CODEX_WORKER_RG`) to the child process `PATH` when `rg` is missing from `PATH`, and injects compact Windows shell/search guidance into `developer_instructions` (no need to repeat shell rules in task briefs). Live milestone progress is emitted to `stderr` while `stdout` stays pure JSON; for background runs, redirect `stderr` to a temp progress file (`2> "$env:TEMP\codex-worker-progress.log"`) when you want to tail progress without mixing it into `stdout`. The wrapper waits until Codex finishes naturally with no kill timeout, then prints a single compact JSON summary (`ok`, `mode`, `model`, `effort`, `serviceTier`, `exitCode`, `sessionId`, `durationMs`, `lastMessage`, `usage`, `errors`). Never wrap `run-codex.mjs` in an artificial short kill timeout (such as 240s or 300s), and never downgrade default effort below the model's highest supported tier (`ultra` for GPT-6.x, `max` for `deepseek`) merely because a run takes several minutes—let it run to completion and judge by `ok` and `exitCode`.
 
 ## Briefing and negotiation contract
 

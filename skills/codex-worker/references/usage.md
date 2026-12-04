@@ -9,9 +9,9 @@
 | `mode` | `"analyze" \| "execute" \| "review" \| "resume"` | `"analyze"` | Execution mode and sandbox policy. |
 | `cwd` | string | `process.cwd()` | Repository or target working directory. |
 | `prompt` | string | required (optional in `review`) | Concrete task instructions sent to Codex via stdin. |
-| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `"ultra"` (all modes) | Overrides `model_reasoning_effort` for this call. |
+| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `"ultra"` (`"max"` for `deepseek*`) | Overrides `model_reasoning_effort` for this call. For `deepseek*` models (which support `low`/`high`/`max`), `ultra`/`xhigh`/`persistent` normalize to `max` and `medium` normalizes to `high` (direct GPT-6.x models stay unchanged). |
 | `model` | string | `"gpt-6.2-astra"` (direct) / `"deepseek-v4.1-flash-1017"` (relay) | Model passed via `-m`. Accepts full names or aliases (`"deepseek"` -> `deepseek-v4.1-flash-1017`, `"6.1"`/`"sol"` -> `gpt-6.1-sol`). Relay providers expose `[deepseek-v4.1-flash-1017, gpt-6.1-sol]`. |
-| `serviceTier` | string \| null | `"priority"` (direct) / `null` (relay) | Overrides `service_tier`. Defaults to `"priority"` on direct `openai` and `null` on relay providers (omits `-c service_tier=...`). |
+| `serviceTier` | string \| null | `"priority"` (direct) / `null` (relay) | Overrides `service_tier`. Defaults to `"priority"` on direct `openai` and `null` on relay providers (omits `-c service_tier=...`; ignored for `deepseek*`). Host `config.toml` is never modified. |
 | `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. Set `true` for complex tasks that may need multi-turn negotiation via `resume`. |
 | `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. `--last` is rejected. |
 | `worktree` | boolean | `false` | Runs Codex in a new managed Git worktree (`--worktree`). Useful for parallel edits (keep concurrency <= 2). |
@@ -35,6 +35,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
 - By default (`rawPrompt: false`), appends the worker preamble (precedence rules, scope boundaries, self-check requirement, and ambiguity escalation) to `-c developer_instructions=...` (preserving any existing host `developer_instructions` from `config.toml`) and prepends it to every `stdin` prompt, covering `analyze`, `execute`, `review`, and `resume`.
 - `-c notify=[]` so desktop turn-ended notifications do not fire.
 - Auto-disables `[plugins.*]` and `[mcp_servers.*]` entries found in `$CODEX_HOME/config.toml` via `-c ...enabled=false` unless explicitly kept.
+- On Windows, if `rg` is not on `PATH`, appends a local `rg.exe` directory (`CODEX_WORKER_RG`, `RIPGREP_PATH`, the resolved `codex.exe` sibling `app/resources/rg.exe`, or standard user bin paths) to the child process `PATH` only (never mutates system `PATH`), and appends compact Windows shell/search guidance to `developer_instructions` when `rawPrompt` is `false`.
 
 ## Examples
 
