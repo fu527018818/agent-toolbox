@@ -10,8 +10,8 @@
 | `cwd` | string | `process.cwd()` | Repository or target working directory. |
 | `prompt` | string | required (optional in `review`) | Concrete task instructions sent to Codex via stdin. |
 | `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `"ultra"` (all modes) | Overrides `model_reasoning_effort` for this call. |
-| `model` | string | `"gpt-6.2-astra"` | Model passed via `-m`. Accepts full names or aliases (`"6.2"`/`"astra"` -> `gpt-6.2-astra`, `"6.1"`/`"sol"` -> `gpt-6.1-sol`, `"deepseek"` -> `deepseek-v4.1-flash-1017`). Direct (`openai`) defaults to `gpt-6.2-astra`; relay providers expose `[gpt-6.2-astra, gpt-6.1-sol, deepseek-v4.1-flash-1017]`. |
-| `serviceTier` | string \| null | `"priority"` (`null` for `deepseek-*`) | Overrides `service_tier` (`"priority"` = Fast / 2x speed). Pass `null` to omit `-c service_tier=...`. |
+| `model` | string | `"gpt-6.2-astra"` (direct) / `"deepseek-v4.1-flash-1017"` (relay) | Model passed via `-m`. Accepts full names or aliases (`"deepseek"` -> `deepseek-v4.1-flash-1017`, `"6.1"`/`"sol"` -> `gpt-6.1-sol`). Relay providers expose `[deepseek-v4.1-flash-1017, gpt-6.1-sol]`. |
+| `serviceTier` | string \| null | `"priority"` (direct) / `null` (relay) | Overrides `service_tier`. Defaults to `"priority"` on direct `openai` and `null` on relay providers (omits `-c service_tier=...`). |
 | `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. Set `true` for complex tasks that may need multi-turn negotiation via `resume`. |
 | `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. `--last` is rejected. |
 | `worktree` | boolean | `false` | Runs Codex in a new managed Git worktree (`--worktree`). Useful for parallel edits (keep concurrency <= 2). |

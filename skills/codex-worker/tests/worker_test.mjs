@@ -339,20 +339,18 @@ test('relay vs direct provider detection and model alias switching', async () =>
     assert.equal(discoverActiveProvider(tmp), 'codex_local_access');
     const relayDefault = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping' }, env);
     assert.equal(relayDefault.isRelay, true);
-    assert.equal(relayDefault.model, 'gpt-6.2-astra');
+    assert.equal(relayDefault.model, 'deepseek-v4.1-flash-1017');
+    assert.equal(relayDefault.serviceTier, null);
+    assert.equal(relayDefault.args.some(arg => arg.startsWith('service_tier=')), false);
     assert.deepEqual(relayDefault.availableModels, RELAY_MODELS);
 
     const relay61 = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping', model: '6.1' }, env);
     assert.equal(relay61.model, 'gpt-6.1-sol');
+    assert.equal(relay61.serviceTier, null);
     assert.equal(relay61.args[relay61.args.indexOf('-m') + 1], 'gpt-6.1-sol');
+    assert.equal(relay61.args.some(arg => arg.startsWith('service_tier=')), false);
 
-    const relayFallback = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping', model: 'deepseek' }, env);
-    assert.equal(relayFallback.model, 'deepseek-v4.1-flash-1017');
-    assert.equal(relayFallback.serviceTier, null);
-    assert.equal(relayFallback.args[relayFallback.args.indexOf('-m') + 1], 'deepseek-v4.1-flash-1017');
-    assert.equal(relayFallback.args.some(arg => arg.startsWith('service_tier=')), false);
-
-    assert.equal(resolveModel('astra', true), 'gpt-6.2-astra');
+    assert.equal(resolveModel('deepseek', true), 'deepseek-v4.1-flash-1017');
     assert.equal(resolveModel('sol', true), 'gpt-6.1-sol');
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });

@@ -8,13 +8,11 @@ const MODES = new Set(['analyze', 'execute', 'review', 'resume']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']);
 const DEFAULT_EFFORT = { analyze: 'ultra', review: 'ultra', execute: 'ultra', resume: 'ultra' };
 export const DIRECT_MODEL = 'gpt-6.2-astra';
-export const RELAY_MODELS = ['gpt-6.2-astra', 'gpt-6.1-sol', 'deepseek-v4.1-flash-1017'];
+export const RELAY_MODELS = ['deepseek-v4.1-flash-1017', 'gpt-6.1-sol'];
 const MODEL_ALIASES = {
-  '6.2': 'gpt-6.2-astra',
-  astra: 'gpt-6.2-astra',
+  deepseek: 'deepseek-v4.1-flash-1017',
   '6.1': 'gpt-6.1-sol',
-  sol: 'gpt-6.1-sol',
-  deepseek: 'deepseek-v4.1-flash-1017'
+  sol: 'gpt-6.1-sol'
 };
 const DEFAULT_SERVICE_TIER = 'priority';
 const DEFAULT_CAPACITY_THRESHOLD = 2;
@@ -223,7 +221,7 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   const isRelay = provider !== 'openai';
   const model = resolveModel(options.model, isRelay);
   const availableModels = isRelay ? [...RELAY_MODELS] : [DIRECT_MODEL];
-  const defaultServiceTier = /^deepseek/i.test(model) ? null : DEFAULT_SERVICE_TIER;
+  const defaultServiceTier = isRelay || /^deepseek/i.test(model) ? null : DEFAULT_SERVICE_TIER;
   const serviceTier = options.serviceTier === undefined
     ? defaultServiceTier
     : (options.serviceTier === null ? null : String(options.serviceTier));

@@ -41,13 +41,12 @@ Pair Gemini (lead / user communicator / final judge) with local Codex CLI (prima
 
 ## Modes & model selection
 
-All modes default to effort `ultra` and speed tier `service_tier="priority"` (Fast / 2x speed; omitted automatically for `deepseek-*` models unless explicitly set). Model selection adapts to the active `model_provider` in `$CODEX_HOME/config.toml`:
+All modes default to effort `ultra`. Model and speed tier adapt to the active `model_provider` in `$CODEX_HOME/config.toml`:
 
-- **Direct (`provider === "openai"`)**: always defaults to `gpt-6.2-astra`.
-- **Relay (`provider !== "openai"`, e.g. `codex_local_access`)**: supports 3 selectable models in priority order for quick switching when a relay is unstable:
-  1. `gpt-6.2-astra` (default; aliases: `6.2`, `astra`)
+- **Direct (`provider === "openai"`)**: defaults to `gpt-6.2-astra` with `service_tier="priority"` (Fast / 2x speed).
+- **Relay (`provider !== "openai"`, e.g. `codex_local_access`)**: omits `service_tier` by default (to avoid relay priority-queue hangs) and supports 2 selectable models:
+  1. `deepseek-v4.1-flash-1017` (default; alias: `deepseek`)
   2. `gpt-6.1-sol` (secondary; aliases: `6.1`, `sol`)
-  3. `deepseek-v4.1-flash-1017` (fallback; alias: `deepseek`)
 
 Pass `"model"` (full name or alias) to switch immediately for any call. Choose the mode that fits the task:
 
