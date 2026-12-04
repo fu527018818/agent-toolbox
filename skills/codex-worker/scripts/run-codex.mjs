@@ -6,11 +6,29 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MODES = new Set(['analyze', 'execute', 'review', 'resume']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']);
-const DEFAULT_EFFORT = { analyze: 'medium', review: 'high', execute: 'max', resume: 'max' };
+const DEFAULT_EFFORT = { analyze: 'ultra', review: 'ultra', execute: 'ultra', resume: 'ultra' };
+export const DIRECT_MODEL = 'gpt-6.2-astra';
+export const RELAY_MODELS = ['gpt-6.2-astra', 'gpt-6.1-sol', 'deepseek-v4.1-flash-1017'];
+const MODEL_ALIASES = {
+  '6.2': 'gpt-6.2-astra',
+  astra: 'gpt-6.2-astra',
+  '6.1': 'gpt-6.1-sol',
+  sol: 'gpt-6.1-sol',
+  deepseek: 'deepseek-v4.1-flash-1017'
+};
+const DEFAULT_SERVICE_TIER = 'priority';
 const DEFAULT_CAPACITY_THRESHOLD = 2;
 const MODEL_CAPACITY_RE = /selected model is at capacity\b/i;
 
-const WORKER_PREAMBLE = [
+const WORKER_PREAMBLE_WITH_SKILLS = [
+  'Worker execution rules:',
+  '- Execute only the assigned task within the stated file and command boundaries.',
+  '- You may apply relevant local code-quality or analysis skills (such as tidy-code, code-analysis, or decision-lock) to maximize accuracy and code quality, strictly inside the assigned scope.',
+  '- Never use a skill to widen scope, redesign unrelated code, perform unrequested repo-wide refactors, or delegate to other agents (such as claude-consult, claude-web, or nested Codex sessions).',
+  '- Report concrete facts only: exact file paths, line numbers, commands run, exit codes, and any blockers or unfinished items.'
+].join('\n');
+
+const WORKER_PREAMBLE_NO_SKILLS = [
   'Worker execution rules:',
   '- Execute only the assigned task within the stated file and command boundaries.',
   '- Do not load or apply host skills (such as tidy-code, audit-refactor-project, claude-consult, or claude-web) and do not delegate to other agents.',
@@ -20,6 +38,26 @@ const WORKER_PREAMBLE = [
 
 export function resolveCodexHome(env = process.env) {
   return env.CODEX_HOME || path.join(os.homedir(), '.codex');
+}
+
+export function discoverActiveProvider(codexHome) {
+  const configPath = path.join(codexHome, 'config.toml');
+  if (!fs.existsSync(configPath)) return 'openai';
+  const raw = fs.readFileSync(configPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) break;
+    const match = trimmed.match(/^model_provider\s*=\s*["']([^"']+)["']/);
+    if (match) return match[1].trim() || 'openai';
+  }
+  return 'openai';
+}
+
+export function resolveModel(requestedModel, isRelay = false) {
+  const raw = String(requestedModel ?? '').trim();
+  if (!raw) return isRelay ? RELAY_MODELS[0] : DIRECT_MODEL;
+  return MODEL_ALIASES[raw.toLowerCase()] || raw;
 }
 
 function findWindowsDesktopCodex(windowsAppsDir, { queryAppx = true, env = process.env } = {}) {
@@ -101,10 +139,12 @@ export function discoverConfigSuppressions(codexHome, { keepPlugins = false, kee
   return overrides;
 }
 
-export function buildPrompt(prompt, { rawPrompt = false } = {}) {
+export function buildPrompt(prompt, { rawPrompt = false, keepSkills = true } = {}) {
   const text = String(prompt ?? '').trim();
   if (!text) throw new Error('prompt is required and must be non-empty.');
-  return rawPrompt ? text : `${WORKER_PREAMBLE}\n\n---\n\n${text}`;
+  if (rawPrompt) return text;
+  const preamble = keepSkills ? WORKER_PREAMBLE_WITH_SKILLS : WORKER_PREAMBLE_NO_SKILLS;
+  return `${preamble}\n\n---\n\n${text}`;
 }
 
 export function buildCodexInvocation(options = {}, env = process.env) {
@@ -121,9 +161,17 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   if (!EFFORTS.has(effort)) {
     throw new Error(`Invalid effort "${effort}". Expected one of: ${[...EFFORTS].join(', ')}.`);
   }
-
   const persist = mode === 'resume' ? true : Boolean(options.persist);
+  const keepSkills = options.keepSkills !== false;
   const codexHome = resolveCodexHome(env);
+  const provider = discoverActiveProvider(codexHome);
+  const isRelay = provider !== 'openai';
+  const model = resolveModel(options.model, isRelay);
+  const availableModels = isRelay ? [...RELAY_MODELS] : [DIRECT_MODEL];
+  const defaultServiceTier = /^deepseek/i.test(model) ? null : DEFAULT_SERVICE_TIER;
+  const serviceTier = options.serviceTier === undefined
+    ? defaultServiceTier
+    : (options.serviceTier === null ? null : String(options.serviceTier));
   const args = ['exec'];
 
   if (mode === 'resume') {
@@ -135,12 +183,15 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   // Common isolation flags
   args.push('--json');
   args.push('--disable', 'hooks');
-  if (!options.keepSkills) {
+  if (!keepSkills) {
     args.push('--enable', 'skip_host_skill_discovery');
     args.push('-c', 'suppress_unstable_features_warning=true');
   }
   args.push('-c', 'notify=[]');
   args.push('-c', `model_reasoning_effort="${effort}"`);
+  if (serviceTier) {
+    args.push('-c', `service_tier="${serviceTier}"`);
+  }
 
   for (const expr of discoverConfigSuppressions(codexHome, {
     keepPlugins: Boolean(options.keepPlugins),
@@ -149,9 +200,7 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args.push('-c', expr);
   }
 
-  if (options.model) {
-    args.push('-m', String(options.model));
-  }
+  args.push('-m', model);
 
   if (mode === 'analyze' || mode === 'execute') {
     const sandbox = mode === 'analyze' ? 'read-only' : 'workspace-write';
@@ -186,20 +235,21 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   }
 
   let stdinPrompt = null;
+  const promptOpts = { rawPrompt: Boolean(options.rawPrompt), keepSkills };
   if (mode === 'resume') {
     const sessionId = String(options.sessionId || '').trim();
     if (!sessionId || sessionId === '--last') {
       throw new Error('resume mode requires an explicit sessionId (never --last).');
     }
-    stdinPrompt = buildPrompt(options.prompt, { rawPrompt: Boolean(options.rawPrompt) });
+    stdinPrompt = buildPrompt(options.prompt, promptOpts);
     args.push(sessionId, '-');
   } else if (mode === 'review') {
     if (options.prompt && String(options.prompt).trim()) {
-      stdinPrompt = buildPrompt(options.prompt, { rawPrompt: Boolean(options.rawPrompt) });
+      stdinPrompt = buildPrompt(options.prompt, promptOpts);
       args.push('-');
     }
   } else {
-    stdinPrompt = buildPrompt(options.prompt, { rawPrompt: Boolean(options.rawPrompt) });
+    stdinPrompt = buildPrompt(options.prompt, promptOpts);
     args.push('-');
   }
 
@@ -208,7 +258,12 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args,
     cwd,
     mode,
+    provider,
+    isRelay,
+    model,
+    availableModels,
     effort,
+    serviceTier,
     persist,
     stdinPrompt,
     capacityThreshold: Number.isInteger(options.capacityThreshold) && options.capacityThreshold >= 1
@@ -303,7 +358,12 @@ export async function runCodex(options = {}, env = process.env) {
       ok: true,
       dryRun: true,
       mode: invocation.mode,
+      provider: invocation.provider,
+      isRelay: invocation.isRelay,
+      model: invocation.model,
+      availableModels: invocation.availableModels,
       effort: invocation.effort,
+      serviceTier: invocation.serviceTier,
       persisted: invocation.persist,
       cwd: invocation.cwd,
       command: invocation.command,
@@ -378,7 +438,11 @@ export async function runCodex(options = {}, env = process.env) {
       resolve({
         ok: !capacityAborted && !spawnError && exitCode === 0,
         mode: invocation.mode,
+        provider: invocation.provider,
+        isRelay: invocation.isRelay,
+        model: invocation.model,
         effort: invocation.effort,
+        serviceTier: invocation.serviceTier,
         exitCode: exitCode ?? 1,
         ...(capacityAborted ? { abortedReason: 'model_at_capacity' } : {}),
         ...(capacityErrorCount > 0 ? { capacityErrorCount } : {}),

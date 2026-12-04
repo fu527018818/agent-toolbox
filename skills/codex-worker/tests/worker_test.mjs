@@ -6,10 +6,14 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DIRECT_MODEL,
+  RELAY_MODELS,
   buildCodexInvocation,
+  discoverActiveProvider,
   discoverConfigSuppressions,
   parseJsonlOutput,
   resolveCodexBin,
+  resolveModel,
   runCodex
 } from '../scripts/run-codex.mjs';
 
@@ -52,19 +56,29 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
     await fs.writeFile(path.join(tmp, 'config.toml'), '[mcp_servers.node_repl]\n[plugins."chrome@openai-bundled"]\n');
 
     const analyze = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.' }, env);
-    assert.equal(analyze.effort, 'medium');
+    assert.equal(analyze.model, 'gpt-6.2-astra');
+    assert.equal(analyze.effort, 'ultra');
+    assert.equal(analyze.serviceTier, 'priority');
     assert.equal(analyze.persist, false);
     assert.equal(analyze.capacityThreshold, 2);
+    assert.equal(analyze.args[analyze.args.indexOf('-m') + 1], 'gpt-6.2-astra');
+    assert.ok(analyze.args.includes('model_reasoning_effort="ultra"'));
+    assert.ok(analyze.args.includes('service_tier="priority"'));
     assert.ok(analyze.args.includes('-s'));
     assert.equal(analyze.args[analyze.args.indexOf('-s') + 1], 'read-only');
     assert.ok(analyze.args.includes('--ephemeral'));
     assert.ok(analyze.args.includes('--disable'));
     assert.ok(analyze.args.includes('hooks'));
-    assert.ok(analyze.args.includes('skip_host_skill_discovery'));
+    assert.equal(analyze.args.includes('skip_host_skill_discovery'), false);
     assert.ok(analyze.args.includes('notify=[]'));
     assert.ok(analyze.args.includes('plugins."chrome@openai-bundled".enabled=false'));
     assert.ok(analyze.args.includes('mcp_servers.node_repl.enabled=false'));
-    assert.match(analyze.stdinPrompt, /Do not load or apply host skills/);
+    assert.match(analyze.stdinPrompt, /may apply relevant local code-quality or analysis skills/);
+    assert.match(analyze.stdinPrompt, /Never use a skill to widen scope/);
+
+    const noSkills = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.', keepSkills: false }, env);
+    assert.ok(noSkills.args.includes('skip_host_skill_discovery'));
+    assert.match(noSkills.stdinPrompt, /Do not load or apply host skills/);
 
     const execute = buildCodexInvocation({
       mode: 'execute',
@@ -73,7 +87,9 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
       persist: true,
       worktree: true
     }, env);
-    assert.equal(execute.effort, 'max');
+    assert.equal(execute.model, 'gpt-6.2-astra');
+    assert.equal(execute.effort, 'ultra');
+    assert.equal(execute.serviceTier, 'priority');
     assert.equal(execute.args[execute.args.indexOf('-s') + 1], 'workspace-write');
     assert.equal(execute.args.includes('--ephemeral'), false);
     assert.ok(execute.args.includes('--worktree'));
@@ -83,7 +99,9 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
       cwd: tmp,
       review: { base: 'main' }
     }, env);
-    assert.equal(review.effort, 'high');
+    assert.equal(review.model, 'gpt-6.2-astra');
+    assert.equal(review.effort, 'ultra');
+    assert.equal(review.serviceTier, 'priority');
     assert.equal(review.args[0], 'exec');
     assert.equal(review.args[1], 'review');
     assert.equal(review.args.includes('-s'), false);
@@ -97,6 +115,9 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
       sessionId: '01a21612-ed2f-77d2-8725-38e2527d097d',
       prompt: 'Run tests.'
     }, env);
+    assert.equal(resume.model, 'gpt-6.2-astra');
+    assert.equal(resume.effort, 'ultra');
+    assert.equal(resume.serviceTier, 'priority');
     assert.equal(resume.args[0], 'exec');
     assert.equal(resume.args[1], 'resume');
     assert.equal(resume.args.includes('-s'), false);
@@ -104,6 +125,21 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
     assert.equal(resume.args.includes('--ephemeral'), false);
     assert.equal(resume.args.at(-2), '01a21612-ed2f-77d2-8725-38e2527d097d');
     assert.equal(resume.args.at(-1), '-');
+
+    const custom = buildCodexInvocation({
+      mode: 'analyze',
+      cwd: tmp,
+      prompt: 'Override defaults.',
+      model: 'gpt-6.2-sol',
+      effort: 'max',
+      serviceTier: null
+    }, env);
+    assert.equal(custom.model, 'gpt-6.2-sol');
+    assert.equal(custom.effort, 'max');
+    assert.equal(custom.serviceTier, null);
+    assert.equal(custom.args[custom.args.indexOf('-m') + 1], 'gpt-6.2-sol');
+    assert.ok(custom.args.includes('model_reasoning_effort="max"'));
+    assert.equal(custom.args.some(arg => arg.startsWith('service_tier=')), false);
 
     assert.throws(() => buildCodexInvocation({ mode: 'resume', cwd: tmp, prompt: 'hi' }, env), /explicit sessionId/);
     assert.throws(() => buildCodexInvocation({ mode: 'resume', cwd: tmp, sessionId: '--last', prompt: 'hi' }, env), /explicit sessionId/);
@@ -201,6 +237,43 @@ test('resolveCodexBin respects CODEX_BIN and falls back to latest Windows Codex 
 
     const resolved = resolveCodexBin({}, { platform: 'win32', windowsAppsDir: tmp, checkPath: false });
     assert.equal(resolved, path.join(newer, 'codex.exe'));
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('relay vs direct provider detection and model alias switching', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-relay-'));
+  const env = { ...process.env, CODEX_HOME: tmp };
+  try {
+    // Direct (default when model_provider is omitted or "openai")
+    await fs.writeFile(path.join(tmp, 'config.toml'), 'model_provider = "openai"\n');
+    assert.equal(discoverActiveProvider(tmp), 'openai');
+    const direct = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping' }, env);
+    assert.equal(direct.isRelay, false);
+    assert.equal(direct.model, DIRECT_MODEL);
+    assert.deepEqual(direct.availableModels, ['gpt-6.2-astra']);
+
+    // Relay (e.g. Cockpit Tools codex_local_access)
+    await fs.writeFile(path.join(tmp, 'config.toml'), 'model_provider = "codex_local_access"\n[model_providers.codex_local_access]\nbase_url = "http://localhost:61657/v1"\n');
+    assert.equal(discoverActiveProvider(tmp), 'codex_local_access');
+    const relayDefault = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping' }, env);
+    assert.equal(relayDefault.isRelay, true);
+    assert.equal(relayDefault.model, 'gpt-6.2-astra');
+    assert.deepEqual(relayDefault.availableModels, RELAY_MODELS);
+
+    const relay61 = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping', model: '6.1' }, env);
+    assert.equal(relay61.model, 'gpt-6.1-sol');
+    assert.equal(relay61.args[relay61.args.indexOf('-m') + 1], 'gpt-6.1-sol');
+
+    const relayFallback = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping', model: 'deepseek' }, env);
+    assert.equal(relayFallback.model, 'deepseek-v4.1-flash-1017');
+    assert.equal(relayFallback.serviceTier, null);
+    assert.equal(relayFallback.args[relayFallback.args.indexOf('-m') + 1], 'deepseek-v4.1-flash-1017');
+    assert.equal(relayFallback.args.some(arg => arg.startsWith('service_tier=')), false);
+
+    assert.equal(resolveModel('astra', true), 'gpt-6.2-astra');
+    assert.equal(resolveModel('sol', true), 'gpt-6.1-sol');
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
