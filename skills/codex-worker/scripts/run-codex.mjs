@@ -337,11 +337,90 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     effort,
     serviceTier,
     persist,
+    progress: options.progress !== false,
     stdinPrompt,
     capacityThreshold: Number.isInteger(options.capacityThreshold) && options.capacityThreshold >= 1
       ? options.capacityThreshold
       : DEFAULT_CAPACITY_THRESHOLD
   };
+}
+
+function formatElapsed(elapsedMs) {
+  const totalSec = Math.max(0, Math.floor((elapsedMs || 0) / 1000));
+  const min = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const sec = String(totalSec % 60).padStart(2, '0');
+  return `${min}:${sec}`;
+}
+
+function summarizeText(text, maxLen = 100) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 3)}...` : clean;
+}
+
+export function formatProgressEvent(event, elapsedMs = 0) {
+  if (!event || typeof event !== 'object') return null;
+  const prefix = `[${formatElapsed(elapsedMs)}]`;
+  const type = event.type;
+
+  if (type === 'thread.started') {
+    const sid = event.thread_id ? String(event.thread_id).slice(0, 8) : '';
+    return `${prefix} session${sid ? ` ${sid}` : ''} started`;
+  }
+  if (type === 'turn.started') {
+    return `${prefix} thinking...`;
+  }
+  if (type === 'turn.completed') {
+    const u = event.usage;
+    if (u && (u.input_tokens != null || u.output_tokens != null)) {
+      return `${prefix} turn done (in=${u.input_tokens ?? 0}, out=${u.output_tokens ?? 0})`;
+    }
+    return `${prefix} turn done`;
+  }
+  if (type === 'turn.failed') {
+    return `${prefix} turn failed: ${summarizeText(event.error?.message || 'unknown error', 120)}`;
+  }
+  if (type === 'error' && event.message) {
+    return `${prefix} error: ${summarizeText(event.message, 120)}`;
+  }
+  if (type === 'item.started' && event.item) {
+    const item = event.item;
+    if (item.type === 'command_execution') {
+      return `${prefix} run: ${summarizeText(item.command || item.cmd || 'command', 100)}`;
+    }
+    if (item.type === 'mcp_tool_call') {
+      const name = [item.server, item.tool].filter(Boolean).join('.') || item.name || 'mcp';
+      return `${prefix} tool: ${summarizeText(name, 80)}`;
+    }
+    if (item.type === 'web_search') {
+      return `${prefix} search: ${summarizeText(item.query || '', 80)}`;
+    }
+    return null;
+  }
+  if (type === 'item.completed' && event.item) {
+    const item = event.item;
+    if (item.type === 'command_execution') {
+      const code = item.exit_code ?? item.exitCode;
+      const cmd = summarizeText(item.command || item.cmd || 'command', 80);
+      return `${prefix} run done${code != null ? ` (exit ${code})` : ''}: ${cmd}`;
+    }
+    if (item.type === 'file_change') {
+      const list = Array.isArray(item.changes)
+        ? item.changes.map((c) => c?.path).filter(Boolean)
+        : (item.path ? [item.path] : []);
+      const shown = list.slice(0, 3).join(', ');
+      const extra = list.length > 3 ? ` +${list.length - 3}` : '';
+      return `${prefix} edit: ${summarizeText(shown || 'files', 100)}${extra}`;
+    }
+    if (item.type === 'agent_message' && item.text) {
+      return `${prefix} message: ${summarizeText(item.text, 80)}`;
+    }
+    if (item.type === 'error' && item.message) {
+      return `${prefix} error: ${summarizeText(item.message, 120)}`;
+    }
+    return null;
+  }
+  return null;
 }
 
 function extractErrorTextFromLine(line, isStdout) {
@@ -445,6 +524,16 @@ export async function runCodex(options = {}, env = process.env) {
   }
 
   const startedAt = Date.now();
+  const emitProgress = (line) => {
+    if (!invocation.progress || !line) return;
+    if (typeof options.onProgress === 'function') {
+      options.onProgress(line);
+    } else {
+      process.stderr.write(`${line}\n`);
+    }
+  };
+  emitProgress(`[00:00] codex ${invocation.mode} | model=${invocation.model} effort=${invocation.effort} cwd=${path.basename(invocation.cwd)}`);
+
   return new Promise((resolve) => {
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
@@ -461,6 +550,18 @@ export async function runCodex(options = {}, env = process.env) {
     let stderrCapacityHits = 0;
     let capacityAborted = false;
     let settled = false;
+
+    const handleProgressLine = (line) => {
+      if (!invocation.progress) return;
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith('{')) return;
+      try {
+        const event = JSON.parse(trimmed);
+        emitProgress(formatProgressEvent(event, Date.now() - startedAt));
+      } catch {
+        // Ignore non-JSON lines for progress output.
+      }
+    };
 
     const checkCapacityLine = (line, isStdout) => {
       if (settled || capacityAborted) return;
@@ -480,7 +581,10 @@ export async function runCodex(options = {}, env = process.env) {
       const tail = lines.pop() ?? '';
       if (isStdout) stdoutLineBuf = tail;
       else stderrLineBuf = tail;
-      for (const line of lines) checkCapacityLine(line, isStdout);
+      for (const line of lines) {
+        if (isStdout) handleProgressLine(line);
+        checkCapacityLine(line, isStdout);
+      }
     };
 
     child.stdout.setEncoding('utf8');
@@ -497,7 +601,10 @@ export async function runCodex(options = {}, env = process.env) {
     const finish = (exitCode, spawnError = null) => {
       if (settled) return;
       settled = true;
-      if (stdoutLineBuf) checkCapacityLine(stdoutLineBuf, true);
+      if (stdoutLineBuf) {
+        handleProgressLine(stdoutLineBuf);
+        checkCapacityLine(stdoutLineBuf, true);
+      }
       if (stderrLineBuf) checkCapacityLine(stderrLineBuf, false);
       const parsed = parseJsonlOutput(stdout);
       const errors = [...parsed.errors];

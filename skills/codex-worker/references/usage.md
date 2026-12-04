@@ -23,6 +23,7 @@
 | `keepSkills` | boolean | `true` | Enabled by default so Codex can discover, read, and apply non-recursive skills (`SKILL.md`) while recursive delegation skills (`codex-worker`, `claude-consult`, `claude-web`) stay blocked. Pass `false` for strict no-skills mechanical isolation. |
 | `keepPlugins` | boolean | `false` | Keep desktop plugins from `config.toml` enabled. |
 | `keepMcp` | boolean | `false` | Keep MCP servers from `config.toml` enabled. |
+| `progress` | boolean | `true` | Emit concise single-line milestone progress to `stderr` while Codex runs (`stdout` remains pure JSON). Pass `false` for silent `stderr`. |
 | `dryRun` | boolean | `false` | Return the resolved command and arguments without spawning Codex. |
 
 ## Isolation defaults
