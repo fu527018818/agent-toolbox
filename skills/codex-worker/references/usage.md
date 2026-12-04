@@ -11,26 +11,27 @@
 | `prompt` | string | required (optional in `review`) | Concrete task instructions sent to Codex via stdin. |
 | `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `"ultra"` (all modes) | Overrides `model_reasoning_effort` for this call. |
 | `model` | string | `"gpt-6.2-astra"` | Model passed via `-m`. Accepts full names or aliases (`"6.2"`/`"astra"` -> `gpt-6.2-astra`, `"6.1"`/`"sol"` -> `gpt-6.1-sol`, `"deepseek"` -> `deepseek-v4.1-flash-1017`). Direct (`openai`) defaults to `gpt-6.2-astra`; relay providers expose `[gpt-6.2-astra, gpt-6.1-sol, deepseek-v4.1-flash-1017]`. |
-| `serviceTier` | string \| null | `"priority"` | Overrides `service_tier` (`"priority"` = Fast / 2x speed). Pass `null` to omit `-c service_tier=...`. |
-| `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. |
+| `serviceTier` | string \| null | `"priority"` (`null` for `deepseek-*`) | Overrides `service_tier` (`"priority"` = Fast / 2x speed). Pass `null` to omit `-c service_tier=...`. |
+| `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. Set `true` for complex tasks that may need multi-turn negotiation via `resume`. |
 | `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. `--last` is rejected. |
-| `worktree` | boolean | `false` | Runs Codex in a new managed Git worktree (`--worktree`). Useful for parallel edits. |
+| `worktree` | boolean | `false` | Runs Codex in a new managed Git worktree (`--worktree`). Useful for parallel edits (keep concurrency <= 2). |
 | `addDir` | string[] | `[]` | Extra writable directories for `execute` (`--add-dir`). |
 | `review` | `{ uncommitted?, base?, commit?, title? }` | `{ uncommitted: true }` | Diff target for `review` mode. Supply at most one of `uncommitted`, `base`, or `commit`. |
 | `outputSchema` | string | omitted | Optional JSON Schema file path (`--output-schema`). |
 | `capacityThreshold` | integer >= 1 | `2` | Aborts the Codex process immediately once `Selected model is at capacity` error events reach this count, returning `abortedReason: "model_at_capacity"`. |
-| `rawPrompt` | boolean | `false` | Skip prepending the default worker constraint header. |
-| `keepSkills` | boolean | `true` | Keep host skill discovery enabled so Codex can apply local quality/analysis skills within task boundaries. Set to `false` to pass `--enable skip_host_skill_discovery`. |
+| `rawPrompt` | boolean | `false` | Opt-in to skip injecting the default worker preamble into `stdin` and `developer_instructions`. |
+| `keepSkills` | boolean | `true` | Enabled by default so Codex can discover, read, and apply non-recursive skills (`SKILL.md`) while recursive delegation skills (`codex-worker`, `claude-consult`, `claude-web`) stay blocked. Pass `false` for strict no-skills mechanical isolation. |
 | `keepPlugins` | boolean | `false` | Keep desktop plugins from `config.toml` enabled. |
 | `keepMcp` | boolean | `false` | Keep MCP servers from `config.toml` enabled. |
 | `dryRun` | boolean | `false` | Return the resolved command and arguments without spawning Codex. |
 
 ## Isolation defaults
 
-By default, every invocation inherits auth, model provider, trusted projects, host skills, and `developer_instructions` from `$CODEX_HOME/config.toml` while stripping desktop bloat and enforcing strict scope guardrails:
+By default, every invocation inherits auth, model provider, trusted projects, and host `developer_instructions` from `$CODEX_HOME/config.toml`, allows non-recursive skill reading, and strips desktop bloat:
 
 - `--disable hooks` so Codex Desktop `Interrupt`/`SessionEnd` hooks do not fire.
-- Host skill discovery stays enabled (`keepSkills: true`) so Codex can apply local quality/analysis skills (`tidy-code`, `code-analysis`, `decision-lock`) strictly inside the assigned file and command boundaries. Set `keepSkills: false` to pass `--enable skip_host_skill_discovery` + `-c suppress_unstable_features_warning=true`.
+- By default (`keepSkills: true`), passes `-c skills.config=[{name="codex-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]` so Codex can read and apply relevant non-recursive skills directly while recursive delegation remains blocked. When `keepSkills: false` is explicitly passed, switches to strict no-skills isolation (`--enable skip_host_skill_discovery`, `-c skills.include_instructions=false`, `-c suppress_unstable_features_warning=true`).
+- By default (`rawPrompt: false`), appends the worker preamble (precedence rules, scope boundaries, self-check requirement, and ambiguity escalation) to `-c developer_instructions=...` (preserving any existing host `developer_instructions` from `config.toml`) and prepends it to every `stdin` prompt, covering `analyze`, `execute`, `review`, and `resume`.
 - `-c notify=[]` so desktop turn-ended notifications do not fire.
 - Auto-disables `[plugins.*]` and `[mcp_servers.*]` entries found in `$CODEX_HOME/config.toml` via `-c ...enabled=false` unless explicitly kept.
 

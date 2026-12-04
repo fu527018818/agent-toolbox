@@ -8,10 +8,12 @@ import test from 'node:test';
 import {
   DIRECT_MODEL,
   RELAY_MODELS,
+  WORKER_PREAMBLE,
   buildCodexInvocation,
   discoverActiveProvider,
   discoverConfigSuppressions,
   parseJsonlOutput,
+  readExistingDeveloperInstructions,
   resolveCodexBin,
   resolveModel,
   runCodex
@@ -49,11 +51,44 @@ test('discoverConfigSuppressions finds plugins and mcp servers without touching 
   }
 });
 
-test('buildCodexInvocation enforces safe defaults for analyze, execute, review, and resume', async () => {
+test('readExistingDeveloperInstructions parses top-level TOML strings and ignores sections', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-devinst-'));
+  try {
+    await fs.writeFile(path.join(tmp, 'config.toml'), [
+      'developer_instructions = \'\'\'',
+      'Use cmd.exe on Windows.',
+      'Second line.',
+      '\'\'\'',
+      '[desktop]',
+      'developer_instructions = "ignored"'
+    ].join('\n'));
+    assert.equal(readExistingDeveloperInstructions(tmp), 'Use cmd.exe on Windows.\nSecond line.');
+
+    await fs.writeFile(path.join(tmp, 'config.toml'), 'developer_instructions = "Line 1\\nLine 2"\n');
+    assert.equal(readExistingDeveloperInstructions(tmp), 'Line 1\nLine 2');
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildCodexInvocation enables non-recursive skills by default and supports keepSkills: false isolation', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-inv-'));
   const env = { ...process.env, CODEX_HOME: tmp };
+  const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
   try {
-    await fs.writeFile(path.join(tmp, 'config.toml'), '[mcp_servers.node_repl]\n[plugins."chrome@openai-bundled"]\n');
+    await fs.writeFile(path.join(tmp, 'config.toml'), [
+      'developer_instructions = \'\'\'',
+      'Host shell rule.',
+      '\'\'\'',
+      '[mcp_servers.node_repl]',
+      '[plugins."chrome@openai-bundled"]'
+    ].join('\n'));
+
+    const getDevInst = (args) => {
+      const expr = args.find(arg => arg.startsWith('developer_instructions='));
+      assert.ok(expr, 'Expected developer_instructions override in args');
+      return JSON.parse(expr.slice('developer_instructions='.length));
+    };
 
     const analyze = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.' }, env);
     assert.equal(analyze.model, 'gpt-6.2-astra');
@@ -70,15 +105,17 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
     assert.ok(analyze.args.includes('--disable'));
     assert.ok(analyze.args.includes('hooks'));
     assert.equal(analyze.args.includes('skip_host_skill_discovery'), false);
+    assert.equal(analyze.args.includes('skills.include_instructions=false'), false);
+    assert.ok(analyze.args.includes(blockedSkillsConfig));
     assert.ok(analyze.args.includes('notify=[]'));
     assert.ok(analyze.args.includes('plugins."chrome@openai-bundled".enabled=false'));
     assert.ok(analyze.args.includes('mcp_servers.node_repl.enabled=false'));
-    assert.match(analyze.stdinPrompt, /may apply relevant local code-quality or analysis skills/);
-    assert.match(analyze.stdinPrompt, /Never use a skill to widen scope/);
-
-    const noSkills = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.', keepSkills: false }, env);
-    assert.ok(noSkills.args.includes('skip_host_skill_discovery'));
-    assert.match(noSkills.stdinPrompt, /Do not load or apply host skills/);
+    assert.match(analyze.stdinPrompt, /Priority order: \(1\) explicit goals, scope, constraints, and decisions in this prompt > \(2\) repository AGENTS\.md > \(3\) installed or repository skills/);
+    assert.match(analyze.stdinPrompt, /Self-check before finishing/);
+    assert.match(analyze.stdinPrompt, /stop and report the conflict and options back to the caller/);
+    const analyzeDevInst = getDevInst(analyze.args);
+    assert.match(analyzeDevInst, /^Host shell rule\./);
+    assert.ok(analyzeDevInst.includes(WORKER_PREAMBLE));
 
     const execute = buildCodexInvocation({
       mode: 'execute',
@@ -93,6 +130,9 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
     assert.equal(execute.args[execute.args.indexOf('-s') + 1], 'workspace-write');
     assert.equal(execute.args.includes('--ephemeral'), false);
     assert.ok(execute.args.includes('--worktree'));
+    assert.ok(execute.args.includes(blockedSkillsConfig));
+    assert.equal(execute.args.includes('skip_host_skill_discovery'), false);
+    assert.ok(getDevInst(execute.args).includes(WORKER_PREAMBLE));
 
     const review = buildCodexInvocation({
       mode: 'review',
@@ -107,7 +147,29 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
     assert.equal(review.args.includes('-s'), false);
     assert.equal(review.args.includes('-C'), false);
     assert.ok(review.args.includes('--base'));
+    assert.ok(review.args.includes(blockedSkillsConfig));
     assert.equal(review.stdinPrompt, null);
+    assert.ok(getDevInst(review.args).includes(WORKER_PREAMBLE));
+
+    const reviewWithTargetAndPrompt = buildCodexInvocation({
+      mode: 'review',
+      cwd: tmp,
+      review: { uncommitted: true },
+      prompt: 'Check for regressions.'
+    }, env);
+    assert.ok(reviewWithTargetAndPrompt.args.includes('--uncommitted'));
+    assert.equal(reviewWithTargetAndPrompt.args.includes('-'), false);
+    assert.equal(reviewWithTargetAndPrompt.stdinPrompt, null);
+    assert.match(getDevInst(reviewWithTargetAndPrompt.args), /Review focus:\nCheck for regressions\./);
+
+    const reviewPromptOnly = buildCodexInvocation({
+      mode: 'review',
+      cwd: tmp,
+      prompt: 'Review auth changes.'
+    }, env);
+    assert.equal(reviewPromptOnly.args.includes('--uncommitted'), false);
+    assert.equal(reviewPromptOnly.args.at(-1), '-');
+    assert.ok(reviewPromptOnly.stdinPrompt.includes(WORKER_PREAMBLE));
 
     const resume = buildCodexInvocation({
       mode: 'resume',
@@ -123,6 +185,9 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
     assert.equal(resume.args.includes('-s'), false);
     assert.equal(resume.args.includes('-C'), false);
     assert.equal(resume.args.includes('--ephemeral'), false);
+    assert.ok(resume.args.includes(blockedSkillsConfig));
+    assert.ok(resume.stdinPrompt.includes(WORKER_PREAMBLE));
+    assert.ok(getDevInst(resume.args).includes(WORKER_PREAMBLE));
     assert.equal(resume.args.at(-2), '01a21612-ed2f-77d2-8725-38e2527d097d');
     assert.equal(resume.args.at(-1), '-');
 
@@ -140,6 +205,21 @@ test('buildCodexInvocation enforces safe defaults for analyze, execute, review, 
     assert.equal(custom.args[custom.args.indexOf('-m') + 1], 'gpt-6.2-sol');
     assert.ok(custom.args.includes('model_reasoning_effort="max"'));
     assert.equal(custom.args.some(arg => arg.startsWith('service_tier=')), false);
+
+    const noSkills = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Mechanical sweep.', keepSkills: false }, env);
+    assert.ok(noSkills.args.includes('--enable'));
+    assert.ok(noSkills.args.includes('skip_host_skill_discovery'));
+    assert.ok(noSkills.args.includes('skills.include_instructions=false'));
+    assert.ok(noSkills.args.includes('suppress_unstable_features_warning=true'));
+    assert.equal(noSkills.args.some(arg => arg.startsWith('skills.config=')), false);
+    assert.match(noSkills.stdinPrompt, /Follow engineering rules in the repository AGENTS\.md, but never discover, read, load, or apply any skills/);
+    assert.match(getDevInst(noSkills.args), /never discover, read, load, or apply any skills/);
+
+    const raw = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Raw task.', rawPrompt: true }, env);
+    assert.equal(raw.stdinPrompt, 'Raw task.');
+    assert.equal(raw.args.some(arg => arg.startsWith('developer_instructions=')), false);
+    assert.ok(raw.args.includes(blockedSkillsConfig));
+    assert.equal(raw.args.includes('skip_host_skill_discovery'), false);
 
     assert.throws(() => buildCodexInvocation({ mode: 'resume', cwd: tmp, prompt: 'hi' }, env), /explicit sessionId/);
     assert.throws(() => buildCodexInvocation({ mode: 'resume', cwd: tmp, sessionId: '--last', prompt: 'hi' }, env), /explicit sessionId/);
