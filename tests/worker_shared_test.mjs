@@ -24,6 +24,7 @@ after(() => {
 const { runCodex } = await import('../skills/codex-worker/scripts/run-codex.mjs');
 const { runGemini } = await import('../skills/gemini-worker/scripts/run-gemini.mjs');
 const { acquireSlot } = await import('../shared/worker/state.mjs');
+const { buildWorkerPreamble } = await import('../shared/worker/prompt.mjs');
 const env = { ...process.env, CODEX_HOME: fixture };
 const common = { cwd: fixture, prompt: 'Check behavior.' };
 
@@ -58,6 +59,27 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
   const success = mock([init, message, done]);
   const dry = options => run({ ...common, ...options, dryRun: true }, env,
     { spawnFn() { assert.fail('Unexpected spawn'); } });
+
+  test(name + ' carries the shared brief through investigation, challenge and authorized edits', async () => {
+    const stages = [
+      { mode: 'analyze', persist: true, prompt: 'Locate the bottleneck and compare options.' },
+      { mode: 'resume', sessionId, readOnly: true, prompt: 'Check whether the measurements support caching.' },
+      { mode: 'resume', sessionId, readOnly: false, prompt: 'Remove the duplicate query and verify latency.' }
+    ];
+    for (const stage of stages) {
+      const preview = await dry(stage);
+      const writable = stage.readOnly === false;
+      assert.equal(preview.readOnly, !writable);
+      assert.equal(preview.stdinPrompt, buildWorkerPreamble() + '\n\n---\n\n' + stage.prompt);
+      if (codex) {
+        const policy = writable ? 'workspace-write' : 'read-only';
+        assert.ok(preview.args.includes(policy) || preview.args.includes(`sandbox_mode="${policy}"`));
+      } else {
+        assert.equal(preview.args.includes('accept-edits'), writable);
+        assert.equal(preview.settings.permissions.deny.includes('write_file(*)'), !writable);
+      }
+    }
+  });
 
   test(name + ' validates targets, session IDs and preview permissions', async () => {
     const review = await dry({ mode: 'review' });

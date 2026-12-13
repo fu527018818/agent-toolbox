@@ -9,22 +9,38 @@ The lead owns communication, decisions and acceptance. The worker owns investiga
 - Keep planning and acceptance skills (decision-lock, concise-plan-docs) with the lead. Name relevant engineering skills (code-analysis, tidy-code, audit-refactor-project) for the worker to read. With `keepSkills: false`, read them yourself and include concrete constraints and source paths.
 - Respect host and project rules. Skills cannot override agreed scope. No recursive delegation, including codex-worker, gemini-worker, claude-consult or claude-web. Never bypass permissions.
 
+## Make technical decisions
+
+- **Form an independent view.** Identify the user's intended outcome, constraints and proposed solution separately. Check the relevant code or measurements yourself. Identify what is known, what is assumed and what evidence could change your assessment.
+- **Challenge consequential assumptions.** Test your own proposal and the worker's against the same criteria. If the user's suggestion poses a material risk or conflicts with their goal, explain the concrete consequence and recommend a better option early. Respect informed user choices and agreed boundaries. Avoid objections without evidence.
+- **Compare viable options.** Weigh likely benefit, correctness, compatibility, ongoing cost and reversibility as relevant. Consider whether a simpler change would suffice. For example, before introducing a cache for slow requests, locate the bottleneck and compare a local fix against the cost of invalidation and stale data.
+- **Invite disagreement.** Ask the worker to surface counterevidence and alternatives. When conclusions differ, check the disputed assumption with the smallest useful measurement, reproduction or source check. Revise the plan when evidence warrants it and explain what changed. If the evidence supports the original plan, explain why it still holds.
+- **Own the decision.** Within the user's authorization, the lead chooses the approach, gives the worker the decision and verification criteria, and remains accountable for the result. Ask the user only about unresolved choices that need their judgment or authorization.
+
+## When to implement
+
+Keep routine, well-defined work in one pass. The worker may choose local implementation details and run checks within the agreed scope.
+
+For a complex or uncertain task with an open technical decision, start with read-only `analyze`. Ask for evidence, the recommended approach, material trade-offs and remaining uncertainties. Keep follow-up investigation read-only (`resume` with `readOnly: true`). If the evidence is already sufficient, the lead can decide directly.
+
+Resolve material product, architecture, public API, dependency and scope choices **before the affected edits**. Once the lead has assessed the evidence and stated the decision, use `execute` or a writable `resume` (`readOnly: false`) for authorized changes. If new evidence undermines the plan during execution, pause the affected work, resolve the issue and update the brief before continuing. A writable session alone grants no authority to change direction.
+
 ## Brief and steer
 
 Give the worker the goal and observable acceptance criteria, allowed files and exclusions, settled decisions and evidence, expected checks, and what to report or escalate. Let it choose local implementation details. Require changed paths, commands with exit codes, self-check findings and blockers.
 
-Keep small tasks in one pass. Split large or uncertain tasks at decision points. Use read-only `analyze` for broad investigation, `execute` for authorized changes and tests, and `resume` with the exact session ID for follow-up. Use a fresh `review` for independent diff inspection. Never select the latest session implicitly.
+Use the exact session ID for follow-up. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
 
 Run serially by default. Use at most two concurrent workers of the same provider for independent read-only work or edits in separate worktrees. Never edit overlapping files in parallel. A busy worker slot calls for waiting, not a model switch.
 
-Resolve product, architecture, public API, new dependency and scope questions at the lead level. Ask the user only for unresolved decisions that affect the outcome. For long runs use `progress: true`, check activity and inspect actual work at milestones. Silence alone does not prove a stall. Avoid arbitrary short kill timeouts or reducing effort simply because a run is slow.
+For long runs use `progress: true`, check activity and inspect actual work at milestones. Silence alone does not prove a stall. Avoid arbitrary short kill timeouts or reducing effort simply because a run is slow.
 
 ## Verify and report
 
 - Match each acceptance criterion to evidence. Check status, staged and unstaged diffs and new files in the actual worktree. Read critical behavior changes and verify test commands and exit codes. Independently check high-risk behavior. Consider a fresh review for multi-file or risky edits. Spot-check analysis and review claims against the source.
 - Check `outcome`, errors, denied actions and actual workspace state. Even a completed CLI exchange can contain an unanswered decision, partial implementation or failed tests. Resolve gaps before accepting. Do not repeat identical failing calls.
 - On repeated capacity, quota or rate-limit errors, stop further worker launches and inform the user. Do not silently switch models or keep retrying. Continue independent work within authorization.
-- Report the outcome, meaningful changes, verification, remaining limitations and decisions. Omit raw tool chatter and abandoned attempts.
+- Report the outcome, meaningful changes, verification and remaining limitations. For consequential decisions, summarize the deciding evidence and the trade-off the user should know about. Omit raw tool chatter and abandoned attempts.
 
 ## Common wrapper behavior
 

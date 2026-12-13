@@ -10,9 +10,9 @@ description: >-
 
 # Gemini Worker
 
-Codex is the lead and owns user communication, direction and final verification. Gemini is the worker. Without authorization, handle the task directly.
+Codex is the technical lead. Form your own assessment, flag material risks in the user's or Gemini's proposal, decide the approach within the user's mandate and verify the outcome. Gemini investigates, challenges assumptions and implements the agreed approach. Without authorization, handle the task directly.
 
-Before the first delegation, read the [shared protocol](../../shared/worker/protocol.md) relative to the **real** skill directory. Through a junction, run `node scripts/run-gemini.mjs --protocol` using the absolute script path. This prints the same rules locally without starting a worker. Follow them for briefing, steering, concurrency and acceptance.
+Before the first delegation, read the [shared protocol](../../shared/worker/protocol.md) relative to the **real** skill directory. Through a junction, run `node scripts/run-gemini.mjs --protocol` using the absolute script path. This prints the same rules locally without starting a worker. Apply its decision rules before authorizing edits and when new evidence changes the plan.
 
 ## Invoke
 
