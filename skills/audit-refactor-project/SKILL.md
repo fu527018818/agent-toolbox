@@ -1,112 +1,72 @@
 ---
 name: audit-refactor-project
 description: >-
-  Whole-repository audit and refactor for simplicity and performance: finds
-  duplicated ownership across features, repairs root causes upstream, removes
-  speculative validation, fallbacks and error suppression, simplifies
-  over-engineered APIs and module boundaries, finds evidence-backed
-  performance problems (redundant work, N+1 and I/O in loops, needless copies,
-  hot-path waste), and verifies with the full format/lint/type/test/build
-  chain and before/after measurement. Reports user-visible feature removals as
-  candidates without implementing them. Use whenever the user asks to audit,
-  review, simplify, de-duplicate, optimize, speed up or clean up an entire
-  project or several modules, even without the word "refactor" (e.g. "audit
-  this repo", "simplify the architecture", "find duplicated logic across
-  features", "why is this system slow", "remove dead code and over-defensive
-  checks"). Not for single-bug fixes, new features, single-file cleanup or
-  small local refactors (use tidy-code), or read-only single-flow diagnosis
-  (use code-analysis).
+  Audit a repository or several interacting modules for duplicated ownership,
+  unnecessary complexity and performance costs. Also use for authorized
+  cross-feature simplification and refactoring. Audits, diagnoses and plans
+  are read-only by default. Use code-analysis for one performance or
+  concurrency question and tidy-code for a local cleanup.
 ---
 
 # Audit and Refactor a Project
 
-Produce the simplest coherent end state that fully supports required behavior. Judge simplicity by the final concepts, states, branches, APIs, call hops, dependencies and ownership boundaries, not by diff size or effort.
-
-Establish required behavior from current user direction, authoritative API/domain contracts and intended production workflows. Existing callers and tests are evidence; a caller can violate the contract, and a test does not authorize extra side effects or special production handling.
+Trace required behavior across features, locate the earliest responsible owner and recommend the simplest change that preserves the real contracts. Select the mode from the requested deliverable and scope.
 
 ## Modes
 
-- **Audit only** (the user asks to audit/review/assess): produce findings, the ranked list and the removal inventory. Do not edit.
-- **Refactor** (the user asks to refactor/simplify/clean up, or approves the audit): run the full workflow. A refactor request authorizes complete internal, behavior-preserving repairs. Removing user-visible features, workflows or uncertain public APIs still needs explicit approval.
-- **Plan checkpoint**: before rewriting a subsystem or changing several packages, state the scope and structural evidence first, then proceed unless the user objects.
+- **Audit** — for review, assessment, system-wide diagnosis or a proposed plan, inspect and report only. Use read-only checks. Leave edits, automatic fixes and side-effecting verification for authorized implementation. Acknowledging findings or approving an assessment alone gives no permission to edit.
+- **Refactor** — an explicit request to implement, clean up, simplify or refactor authorizes complete behavior-preserving internal changes within the stated boundary. Proceed on settled details without asking again. An announcement or a lack of objections cannot expand scope.
+- **Both modes** — preserve required behavior, access controls, data integrity, resource limits, agreed internal boundaries, phase limits and exclusions. Changing a frozen decision or removing a user-visible feature, workflow or public contract needs explicit authority for that change. Where intent remains unclear, continue read-only work and clarify only the blocking decision.
 
-## Principles
+## 1. Map the scope and baseline
 
-Local implementation rules live in `tidy-code`; this skill adds the system-level ones. The workflow below refers to them by name.
+Read applicable instructions, project structure, relevant decisions, contracts and worktree status. Preserve unrelated changes. List in-scope modules and production flows, exclusions and dependencies. Exclude generated and vendored code unless implicated. Prioritize the highest-impact paths first. For a comprehensive audit, track coverage until all agreed areas are checked or explicitly reported as gaps. A sample supports conclusions only about that sample.
 
-### Local Rules
+Reuse current evidence for unchanged inputs. Identify required checks and existing failures. In refactor mode, run practical baseline checks and capture representative metrics for hot paths before editing. Separate prior failures from regressions.
 
-Read and apply [tidy-code](../tidy-code/SKILL.md) before the first edit. It owns the local caller, publication, failure and trust rules, including callback permissions and test boundaries in [Source and trust](../tidy-code/SKILL.md#source-and-trust). This skill adds the repository-wide tracing and cross-feature checks below.
+Only the lead can split work across agents, and only when delegation is authorized. A delegated worker handles its assigned scope, never calls another agent and sends conflicting evidence, options and unresolved decisions back to the lead. When working alone, proceed by subsystem without adding a delegation step.
 
-### Cross-Feature Consistency Contract
+## 2. Trace real flows
 
-Do not consolidate from code similarity. First finish each feature's vertical trace; only then compare siblings stage by stage (interpretation, normalization, validation, defaults, nullability, filtering, ordering, units, aggregation, conversion, state transitions, errors, publication, persistence, output mapping). Mark the common prefix, the first legitimate divergence point, and independent re-interpretations of the same fact.
+Follow each relevant entry point to its side effects and output. Identify producers, owners, allowed reads and writes, callbacks, lifecycle, persistence, external calls and consumers. Compare code, tests and current contracts. A test or caller can violate the contract. For guards and fallbacks, establish which supported paths require them and where the underlying guarantee is made.
 
-- Each shared domain fact or rule gets one owner, one canonical representation, one implementation. Interpret shared input once; consumers derive only what their distinct behavior needs, and never re-normalize or re-validate the canonical value.
-- Consolidate the common semantic prefix and delay divergence until behavior actually differs. Parallel pipelines implementing the same meaning count as duplicated ownership even if their code shape differs or their output currently matches.
-- **Do not weaken the model to share code.** No optional-izing required fields, erasing domain types into primitives or generic maps, merging distinct states, or adding type switches, mode flags or lowest-common-denominator contracts. A generic processor that grows flags and optional fields is another parallel concept, not consolidation. If no truthful common contract exists, keep the concepts separate.
-- Measure by change locality: changing one shared rule should touch only its canonical owner.
+Before recommending or making local changes, apply the failure semantics and [Source and trust](../tidy-code/SKILL.md#source-and-trust) criteria in [tidy-code](../tidy-code/SKILL.md). When working from a brief, use the equivalent constraints supplied there. Check every supported input path and callback sequence.
 
-### Performance
+Investigate repeated parsing, copies, scans, queries in loops, serial waits, unbounded retention, eager work and algorithmic costs at realistic scale. Use existing profiles, counts or calculations. For deeper performance or callback questions apply `code-analysis` to the disputed flow. Keep suspicions with assumptions and a proposed check separate from confirmed findings. Protect streaming, batching and incremental behavior.
 
-Performance is a first-class audit dimension, judged by evidence rather than taste.
+### Cross-feature consistency
 
-- **Cost drivers to look for while tracing:** work repeated per request, item or render; queries or I/O inside loops (N+1); repeated parsing or serialization; full copies or full scans where incremental ones suffice; wrong data structures or algorithmic complexity at realistic input sizes; independent awaits run serially; unbounded growth of memory, caches or listeners; eager work that is rarely used.
-- **Evidence:** profiles, benchmarks, query counts, logs, complexity analysis on real input sizes, or a documented requirement. If none exists, take a quick measurement when practical; otherwise mark the finding `suspected` with its assumptions and the measurement that would confirm it.
-- **Rank by impact on real flows,** not micro-level tidiness. Skip micro-optimizations without evidence.
-- **Remove work before adding machinery.** Deleting redundant computation, duplicated pipelines and needless copies is both simpler and faster. Add caches, memoization, batching, pooling or concurrency only when measurement or a contract requires it, and then own invalidation, ordering and failure semantics explicitly.
-- **Protect hot stages when consolidating or deleting.** Mark performance-sensitive stages (streaming, batching, incremental updates, hot loops) first and preserve their behavior; a deletion that trades speed for tidiness needs evidence the code is off the hot path.
+Finish tracing each candidate flow before merging anything. Compare interpretation, normalization, validation, defaults, units, filtering, ordering, state changes, errors, publication, persistence and output. Answer these questions before consolidating.
 
-## Workflow
+- Which fact or rule belongs to one domain owner? Where does each consumer independently reinterpret it?
+- Where do the paths legitimately diverge? What behavior or change obligation requires the difference?
+- Would sharing make a future rule change local to one owner, or add flags, optional fields and weaker types?
 
-### 1. Baseline
+Share only the stage whose semantics agree. Use a canonical representation there and derive feature-specific values at the first real difference. Keep independent policies separate even when today's formulas match. Respect selected separation of ownership and avoid universal processors that erase meaningful distinctions.
 
-Resolve the repo root, applicable instructions, worktree state and scope; preserve unrelated user changes. Exclude vendored and generated trees unless implicated. Find and run the practical format, lint, type-check, test, build and end-to-end commands, and record pre-existing failures before editing. For large read-only investigations, split by subsystem across parallel agents if available, with explicit edit ownership.
+## 3. Rank findings and decide
 
-### 2. Trace
+For each material finding, cite its location, cause, affected users or callers, consequence and confidence. Weigh frequency, reach, measured cost, maintenance burden, fix effort and migration risk. Use the following priorities as a guide.
 
-Follow each relevant entry point to its final side effect and response, through orchestration, domain logic, state, persistence, external services and output mapping. Map each API's responsibility, read/write ownership, permitted calls and applicable lifecycle or phase before analyzing callbacks or overrides.
+- **P0** — demonstrated critical correctness or data integrity failures.
+- **P1** — dominant bottlenecks or conflicting ownership with significant impact.
+- **P2** — demonstrated maintenance costs and unnecessary structure.
+- **P3** — minor local improvements worth mentioning in scope.
 
-For each callback or continuation guard, apply tidy-code's Source and trust in order: confirm the operation is permitted, trace a reachable supported sequence, demonstrate the harmful result, then identify the layer responsible for handling it. Inspect writes, notifications and resource releases after the boundary as well as partial state before it. Check every legitimate boundary served by a shared guard before removing it. Record unclear permissions as evidence gaps; do not redefine the contract to justify keeping or deleting code.
+Internally distinguish required, externally constrained, redundant, speculative, obsolete and unresolved items. Only remove internal mechanisms after establishing their obligations are covered or obsolete. A repository search cannot exclude external use.
 
-For other guards, fallbacks, assertions, validation, optional chains or catch-and-continue, trace where the invariant is established and judge the handling against its producer and contract. Map config knobs, compatibility paths, pass-through wrappers, dependency direction, duplicated sources of truth, hidden globals and import-time effects. Compare callers with tests and docs. Check authorization, sensitive data, resource limits and injection only where the system actually exposes them.
+Keep user-visible features, workflows and public or uncertain exports in a **separate removal-candidate inventory**. Include count, evidence, expected gain, affected contract, migration cost, risk, confidence and recommendation (keep, investigate or request approval). Do not remove candidates without explicit authorization.
 
-### 3. Classify and Rank
+**Stop here for an audit** and report coverage, ranked evidence, candidates and recommended next steps. For an authorized subsystem rewrite, explain the evidence, expected gain, scope and trade-offs first. The lead resolves technical choices within the agreed boundaries. Obtain user approval for scope extensions, changes to public contracts or settled architecture, and new dependencies unless the user already authorized them. New evidence that undermines the approach pauses those edits. Continue independent authorized work.
 
-Label each feature, API, workflow stage, validation, fallback and abstraction as **required, externally constrained, redundant, speculative, obsolete, or unresolved**. Rank structural findings by the reduction in concepts, branches, states, call hops, dependencies and test burden, and by measured or reasoned performance impact.
+## 4. Repair in ownership order
 
-Removal targets, when the call graph proves they add no required behavior: duplicated ownership, repeated validation, silent error handling, unnecessary compatibility paths, generic setters, equivalent APIs, forwarding layers, dead internal machinery.
+1. Demonstrate each approved issue with the real flow, cost or a focused failure. Repair the earliest owner of malformed data, repeated work or conflicting state.
+2. Define the shared stage once. Migrate every affected in-scope caller and test. Confirm that consumers retain their distinct semantics. If a coherent migration needs broader scope, resolve this before the affected edits.
+3. Remove superseded internal branches, wrappers, helpers, imports, configuration and compatibility paths with no remaining obligation. Search for old symbols and downstream reinterpretations. Leave no partial migrations or speculative extension points.
 
-Keep a separate **removal-candidate inventory** for user-visible features, workflows and uncertain public APIs. Report the total count and, per candidate: evidence, expected simplification, affected behavior or contract, migration cost, risk, confidence, and a keep / investigate / request-approval recommendation. Do not implement without authority.
+## 5. Verify and report
 
-### 4. Repair in Ownership Order
+Run focused tests as work progresses. Honor project requirements and run the broadest practical checks for the changed scope, including formatting, type checks, lint, tests, builds, documentation and end-to-end flows for a full refactor. Test the canonical stage and each consumer's distinct behavior. Compare hot paths on the same workload before and after. Report regressions and avoid speed claims without measurements.
 
-1. Prove the issue (call graph, duplicated ownership, needless state or hops, misleading contract, or a focused failure).
-2. Fix the earliest owner of the rule, state or malformed data.
-3. Establish one canonical contract, shape, source of truth and error behavior for the shared stage (see Cross-Feature Consistency Contract).
-4. Make siblings derive their feature-specific data from the canonical result.
-5. Migrate every in-repo caller and relevant test.
-6. Delete superseded branches, wrappers, APIs, types, helpers, imports, dependencies, config, comments and compatibility paths.
-7. Search for old symbols, alternate names, duplicated literals and downstream reinterpretation of canonical values.
-
-Use `tidy-code` for local shape and the final readability pass (nesting, forwarding, file jumps). Leave no temporary adapters, parallel implementations, half-moved ownership or speculative extension points.
-
-### 5. Verify
-
-Format changed files, iterate with focused tests, then run the broadest practical type-check, lint, tests, build, docs and end-to-end checks. Separate pre-existing failures from regressions; if a check cannot run, state the exact blocker. Select tests using tidy-code's Source and trust rules; preserve rare supported sequences and required error behavior, and migrate tests that only enforce excluded behavior with the obsolete implementation.
-
-Re-check the Cross-Feature Consistency Contract against production flows: one owner per shared rule, no parallel normalization/validation/defaulting/filtering/ordering/conversion/publication/persistence left, no weakened types or invariants, no universal processor or compatibility layer standing in for domain concepts. Tests should cover the canonical stage once and each consumer's distinct derivation.
-
-For changed hot paths, measure before and after on a representative workload and report the numbers; never claim a speedup without measurement, and report regressions.
-
-Inspect the final diff for unrelated edits, stale imports, debug code, accidental public-contract changes and retained speculative defenses.
-
-## Report
-
-Lead with the architectural or behavioral outcome, then:
-
-- owning causes fixed and obsolete machinery removed;
-- the ranked, not-implemented removal inventory;
-- performance findings, confirmed vs suspected, with evidence and measured impact;
-- exact verification commands and results;
-- only concrete residual risks or blockers.
+Recheck the diff and production flows for missed consumers, duplicate ownership, weakened types, altered contracts, leftover workarounds and unrelated edits. Report actual coverage, fixes, unresolved candidates, exact checks and results, remaining risks and verification blockers. Separate recommendations from completed changes.

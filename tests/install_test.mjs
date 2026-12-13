@@ -54,6 +54,24 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(agyConfig.entries[1].include_only.includes('gemini-worker'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-consult'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-web'), false);
+
+    // The remote catalog includes only the shared SKILL.md files. Exercise the
+    // same sources through every local entry point, including directory links.
+    const catalog = JSON.parse(await fs.readFile(path.join(repository, 'server', 'skills.json'), 'utf8'));
+    const sharedFiles = new Set(catalog.map(name => name + '/SKILL.md'));
+    const roots = [codexSkills, cursorSkills, path.join(fixture, '.claude', 'skills'), agyConfig.entries[1].path];
+    for (const name of catalog) {
+      assert.ok(agyConfig.entries[1].include_only.includes(name), name);
+      const relative = name + '/SKILL.md';
+      const source = await fs.readFile(path.join(repository, 'skills', relative));
+      for (const root of roots) {
+        assert.deepEqual(await fs.readFile(path.join(root, relative)), source);
+      }
+      for (const [, link] of source.toString('utf8').matchAll(/\]\((\.\.?\/[^)#]+)(?:#[^)]*)?\)/g)) {
+        assert.ok(sharedFiles.has(path.posix.join(name, link)), `${relative} references an unpackaged file: ${link}`);
+      }
+    }
+
     const protocol = await fs.readFile(path.join(repository, 'shared', 'worker', 'protocol.md'), 'utf8');
     for (const [worker, root] of [['gemini', codexSkills], ['codex', agyConfig.entries[1].path]]) {
       const entry = path.join(root, worker + '-worker', 'scripts', 'run-' + worker + '.mjs');

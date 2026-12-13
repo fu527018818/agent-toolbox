@@ -1,4 +1,4 @@
 interface:
   display_name: "Decision Lock"
-  short_description: "Audit and improve plans without reopening decisions"
-  default_prompt: "Use $decision-lock to find and fix flaws inside this plan without changing its frozen direction."
+  short_description: "Check proposed changes against agreed decisions"
+  default_prompt: "Use $decision-lock to review the proposed changes against agreed decisions and flag conflicts with evidence."
