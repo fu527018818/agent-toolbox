@@ -29,7 +29,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
       [path.join(repository, 'install.mjs'), 'codex', 'cursor', 'claude', 'antigravity'],
       { env: environment, windowsHide: true, encoding: 'utf8' }));
     const first = invoke();
-    assert.equal(first.linked.filter(x => x.agent === 'codex').length, 7);
+    assert.equal(first.linked.filter(x => x.agent === 'codex').length, 8);
     assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 5);
     assert.equal(first.linked.filter(x => x.agent === 'claude').length, 5);
     assert.equal(first.configured.length, 1);
@@ -42,13 +42,16 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(await fs.readFile(path.join(codexSkills, '.system', 'keep'), 'utf8'), 'system data');
     assert.equal(await fs.readFile(path.join(cursorSkills, 'personal', 'SKILL.md'), 'utf8'), 'personal skill');
     assert.equal(await fs.lstat(path.join(codexSkills, 'codex-worker')).catch(e => e.code), 'ENOENT');
+    assert.equal((await fs.lstat(path.join(codexSkills, 'gemini-worker'))).isSymbolicLink(), true);
     assert.equal(await fs.lstat(path.join(cursorSkills, 'claude-consult')).catch(e => e.code), 'ENOENT');
     assert.equal(await fs.lstat(path.join(cursorSkills, 'claude-web')).catch(e => e.code), 'ENOENT');
     assert.equal(await fs.lstat(path.join(cursorSkills, 'codex-worker')).catch(e => e.code), 'ENOENT');
+    assert.equal(await fs.lstat(path.join(cursorSkills, 'gemini-worker')).catch(e => e.code), 'ENOENT');
     const agyConfig = JSON.parse(await fs.readFile(antigravitySkillsJson, 'utf8'));
     assert.equal(agyConfig.entries.length, 2);
     assert.deepEqual(agyConfig.entries[0], { path: '~/personal-skills' });
     assert.equal(agyConfig.entries[1].include_only.includes('codex-worker'), true);
+    assert.equal(agyConfig.entries[1].include_only.includes('gemini-worker'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-consult'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-web'), false);
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);

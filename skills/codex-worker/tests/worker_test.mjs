@@ -69,7 +69,7 @@ test('readExistingDeveloperInstructions parses top-level TOML strings and ignore
 test('buildCodexInvocation enables non-recursive skills by default and supports keepSkills: false isolation', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-inv-'));
   const env = { ...process.env, CODEX_HOME: tmp };
-  const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
+  const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="gemini-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
   try {
     await fs.writeFile(path.join(tmp, 'config.toml'), [
       'developer_instructions = \'\'\'',

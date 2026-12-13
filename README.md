@@ -5,7 +5,7 @@
 ## 目录归属
 
 ```text
-skills/                         八个技能的唯一源码，说明和界面元数据均为英文
+skills/                         九个技能的唯一源码，说明和界面元数据均为英文
   claude-web/
     scripts/vnc.cjs             本地执行，随技能一起安装
   claude-consult/
@@ -16,6 +16,10 @@ skills/                         八个技能的唯一源码，说明和界面元
     scripts/run-codex.mjs       本地无头调用 Codex CLI 的执行包装脚本（默认允许非递归技能，屏蔽递归委托与桌面噪音）
     references/
     tests/                      参数构建与 JSONL 解析测试
+  gemini-worker/
+    scripts/run-gemini.mjs      本地无头调用 Antigravity CLI（agy）的执行包装脚本（默认跟随 agy 模型，屏蔽递归委托与桌面噪音）
+    references/
+    tests/                      参数构建与 stream-json 解析测试
   audit-refactor-project/
   code-analysis/
   concise-plan-docs/
@@ -48,6 +52,7 @@ tests/                          本地安装器的隔离测试
 | Tidy Code | `skills/tidy-code` | Codex、Cursor、Claude、Antigravity |
 | Claude Analysis, Codex Execution | `skills/claude-consult` | 本地 Codex |
 | Claude Web | `skills/claude-web` | 本地 Codex |
+| Gemini Worker | `skills/gemini-worker` | 本地 Codex |
 | Codex Worker | `skills/codex-worker` | 本地 Antigravity |
 
 Caveman、Find Skills、Codex 自带的 `.system` 技能和插件缓存不在本次范围内。
@@ -64,7 +69,7 @@ node install.mjs codex cursor
 
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 七个技能（不含 `codex-worker`）；本机入口为 `D:\codex\home\skills` |
+| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 八个技能（不含 `codex-worker`）；本机入口为 `D:\codex\home\skills` |
 | Cursor | `~/.cursor/skills/` | 表中的五个开发技能 |
 | 本地 Claude | `~/.claude/skills/` | 五个开发技能；显式运行 `node install.mjs claude` 安装 |
 | Antigravity | `~/.gemini/config/skills.json` | 五个开发技能 + `codex-worker`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
@@ -112,8 +117,8 @@ node server/deploy.mjs
 # 隔离的链接安装、配置迁移和重复安装测试
 node --test tests/install_test.mjs
 
-# PreToolUse 技能硬门禁钩子与 codex-worker 单元测试
-node --test tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs
+# PreToolUse 技能硬门禁钩子、codex-worker 与 gemini-worker 单元测试
+node --test tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs

@@ -32,12 +32,12 @@ Pair Gemini (lead / user communicator / final judge) with local Codex CLI (prima
   - Negotiate with Codex as work progresses: refine details, resolve reported ambiguities or conflicts, and steer direction. For multi-step or iterative tasks, pass `persist: true` and follow up with `resume` so Codex keeps its context instead of cold-starting.
   - Judge results holistically against user intent and filter out verbose trial-and-error, raw tool chatter, and irrelevant details before reporting crisp conclusions and decision points to the user.
 - **Codex owns hands-on execution, skill reading, and self-checking (non-recursive skills enabled by default).**
-  - By default (`keepSkills: true`, `rawPrompt: false`), the bundled wrapper lets Codex discover, read, and apply relevant non-recursive skills (`SKILL.md`) and `AGENTS.md` directly while stripping desktop bloat (hooks, notifications, desktop plugins, and MCP servers) and blocking recursive delegation skills (`codex-worker`, `claude-consult`, `claude-web`).
+  - By default (`keepSkills: true`, `rawPrompt: false`), the bundled wrapper lets Codex discover, read, and apply relevant non-recursive skills (`SKILL.md`) and `AGENTS.md` directly while stripping desktop bloat (hooks, notifications, desktop plugins, and MCP servers) and blocking recursive delegation skills (`codex-worker`, `gemini-worker`, `claude-consult`, `claude-web`).
   - **Strict precedence**: `(1) explicit goals, scope, boundaries, and user/Gemini decisions in the prompt > (2) repository AGENTS.md > (3) skills (SKILL.md)`. Skills guide *how* Codex executes and self-checks within bounds; they must never widen scope or override settled decisions.
   - Codex must self-check before finishing (review its own diff, run relevant lint/type/test/build checks) and stop to escalate ambiguities or conflicts with options instead of guessing.
   - Pass `keepSkills: false` only when you intentionally want strict no-skills mechanical isolation (in that case, Gemini must read `AGENTS.md` and every required `SKILL.md` itself and distill concrete constraints into the prompt).
 - **Hard concurrency cap of 2 (prefer serial = 1).** Default to 1 active Codex process at a time when tasks are sequential, dependent, or touch the same files. When two tasks are genuinely independent (such as disjoint read-only sweeps or isolated `--worktree` edits), you may run up to **2** Codex processes concurrently—never exceed 2, to avoid account rate limits or risk-control flags.
-- **No recursive delegation.** Never let Codex invoke `codex-worker`, `claude-consult`, `claude-web`, or nested agent sessions.
+- **No recursive delegation.** Never let Codex invoke `codex-worker`, `gemini-worker`, `claude-consult`, `claude-web`, or nested agent sessions.
 
 ## Modes
 

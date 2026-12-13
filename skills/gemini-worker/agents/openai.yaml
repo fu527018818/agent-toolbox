@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gemini Worker"
+  short_description: "Delegate exploration, coding, verification, and review to local Antigravity CLI (agy)"
+  default_prompt: "Use $gemini-worker. Keep Codex in charge of user alignment, direction grounding, briefing, and final verification while delegating hands-on reading, implementation, test-fix loops, and independent diff review to local agy via scripts/run-gemini.mjs."

@@ -9,7 +9,7 @@ const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent'
 const DEFAULT_EFFORT = { analyze: 'medium', review: 'high', execute: 'max', resume: 'max' };
 const DEFAULT_CAPACITY_THRESHOLD = 2;
 const MODEL_CAPACITY_RE = /selected model is at capacity\b/i;
-const BLOCKED_RECURSIVE_SKILLS = ['codex-worker', 'claude-consult', 'claude-web'];
+const BLOCKED_RECURSIVE_SKILLS = ['codex-worker', 'gemini-worker', 'claude-consult', 'claude-web'];
 const BLOCKED_SKILLS_CONFIG = `skills.config=[${BLOCKED_RECURSIVE_SKILLS.map((name) => `{name="${name}",enabled=false}`).join(',')}]`;
 
 export function buildWorkerPreamble(keepSkills = true) {
@@ -26,7 +26,7 @@ export function buildWorkerPreamble(keepSkills = true) {
     'Worker execution rules:',
     '- Execute only the assigned task within the stated goals, scope, and command boundaries.',
     ...skillRules,
-    '- Never invoke recursive delegation skills (such as codex-worker, claude-consult, or claude-web) or delegate to other agents.',
+    '- Never invoke recursive delegation skills (such as codex-worker, gemini-worker, claude-consult, or claude-web) or delegate to other agents.',
     '- Do not widen scope, redesign unrelated code, or perform unrequested refactors.',
     '- Self-check before finishing: review your own diff and run the relevant verification commands (or state clearly why verification was not run).',
     '- If a requirement is ambiguous, conflicts with AGENTS.md or existing code, or requires a product/architecture decision outside your brief, stop and report the conflict and options back to the caller instead of guessing.',
