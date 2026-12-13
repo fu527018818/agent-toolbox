@@ -11,7 +11,7 @@ Run `node scripts/run-gemini.mjs --protocol` from this skill for common access, 
 | `mode` | `"analyze" \| "execute" \| "review" \| "resume"` | `"analyze"` | Execution mode and permission policy. |
 | `cwd` | string | `process.cwd()` | Repository or target working directory. |
 | `prompt` | string | required (optional in `review`) | Concrete task instructions sent to `agy` over `stream-json` stdin. |
-| `effort` | `"none" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` | `medium` (`analyze`), `high` (`review`), `max` (`execute`/`resume`) | Passes `--effort <level>` for this call. |
+| `effort` | `"low" \| "medium" \| "high" \| "xhigh"` | `medium` (`analyze`), `high` (`review`), AGY default (`execute`/`resume`) | When following AGY, the wrapper omits `--effort` and reports `effort: null`. Check available tiers with `agy -p /effort --output-format json`. |
 | `model` | string | `agy` default | Optional explicit model slug override (`--model`, see `agy models`). |
 | `sessionId` | string | required in `resume` | Exact `sessionId` (`conversation_id`) returned from an earlier call. `--continue` / `-c` / `--last` are rejected. |
 | `addDir` | string[] | `[]` | Extra directories added to the workspace (`--add-dir`). |

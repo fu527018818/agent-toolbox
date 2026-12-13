@@ -3,7 +3,7 @@ import { parseTranscript } from '../../../shared/worker/result.mjs';
 import { normalizeRequest, reviewTarget } from '../../../shared/worker/request.mjs';
 import { buildPrompt } from '../../../shared/worker/prompt.mjs';
 
-const EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
 const MODEL_CAPACITY_RE = /(?:selected model is at capacity|model is (?:currently )?(?:overloaded|at capacity)|resource_exhausted|quota exceeded|rate limit exceeded)\b/i;
 
 const RECURSION_DENY_RULES = [
@@ -97,7 +97,7 @@ export function buildSessionSettings({
 
 export function buildGeminiInvocation(options = {}, env = process.env) {
   const { mode, cwd, effort, keepSkills, rawPrompt, readOnly, review, sessionId, capacityThreshold } =
-    normalizeRequest(options, 'gemini', EFFORTS);
+    normalizeRequest(options, 'gemini', EFFORTS, null);
   const keepMcp = Boolean(options.keepMcp);
   const sandbox = options.sandbox !== false;
 
@@ -122,9 +122,10 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
     '--print-timeout', '0s',
-    '--disable-slash-commands',
-    '--effort', effort
+    '--disable-slash-commands'
   ];
+  // Leave the selected AGY variant intact for execution and follow-ups.
+  if (effort !== null) args.push('--effort', effort);
 
   if (sandbox) {
     args.push('--sandbox');

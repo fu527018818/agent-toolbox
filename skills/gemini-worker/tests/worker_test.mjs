@@ -58,7 +58,8 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
       keepMcp: true,
       denyRules: ['command(rm -rf)']
     });
-    assert.equal(execute.effort, 'max');
+    assert.equal(execute.effort, null);
+    assert.equal(execute.args.includes('--effort'), false);
     assert.equal(execute.readOnly, false);
     assert.equal(execute.args[execute.args.indexOf('--mode') + 1], 'accept-edits');
     assert.equal(execute.args[execute.args.indexOf('--model') + 1], 'gemini-4-neon-high');
@@ -98,7 +99,8 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
       sessionId: '055a398f-db14-4c5f-abbb-1bf03f8120a7',
       prompt: 'Run tests.'
     });
-    assert.equal(resumeWrite.effort, 'max');
+    assert.equal(resumeWrite.effort, null);
+    assert.equal(resumeWrite.args.includes('--effort'), false);
     assert.equal(resumeWrite.readOnly, false);
     assert.equal(resumeWrite.args[resumeWrite.args.indexOf('--conversation') + 1], '055a398f-db14-4c5f-abbb-1bf03f8120a7');
     assert.equal(resumeWrite.args[resumeWrite.args.indexOf('--mode') + 1], 'accept-edits');
@@ -131,6 +133,19 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
     assert.throws(() => buildGeminiInvocation({ mode: 'analyze', cwd: tmp, effort: 'turbo', prompt: 'hi' }), /Invalid effort/);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('execute and resume follow AGY unless a supported effort is explicitly requested', async () => {
+  for (const mode of ['execute', 'resume']) {
+    const request = { mode, sessionId: 'test-session', prompt: 'Check.', dryRun: true };
+    const auto = await runGemini(request);
+    assert.equal(auto.effort, null);
+    assert.equal(auto.args.includes('--effort'), false);
+    assert.equal(auto.args.includes('--model'), false);
+    const explicit = await runGemini({ ...request, effort: 'xhigh' });
+    assert.equal(explicit.args[explicit.args.indexOf('--effort') + 1], 'xhigh');
+    await assert.rejects(runGemini({ ...request, effort: 'max' }), /Invalid effort/);
   }
 });
 

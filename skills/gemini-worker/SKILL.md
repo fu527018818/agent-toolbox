@@ -22,4 +22,4 @@ Resolve `scripts/run-gemini.mjs` from this skill. Send one UTF-8 JSON request vi
 - For isolated edits, prepare a worktree and pass it as `cwd`. Review supplies an explicit diff target in the prompt.
 - Default settings restrict workspace access, deny recursive calls and MCP, and suppress notifications and slash commands. Inspect `deniedActions` before accepting work. `keepSkills: false` is a prompt instruction here.
 
-Modes default to `analyze` (medium, read-only), `execute` (max, writable), `review` (high, read-only) and `resume` (max, inherited access). Unknown sessions resume read-only. Use `readOnly: false` only for authorized edits. Review defaults to uncommitted changes even when given a focus.
+Use `analyze` (medium) and `review` (high) for read-only work. For `execute` (writable) and `resume` (inherited access), omit `effort` to follow AGY's selected effort unless the user requests a specific tier. Unknown sessions resume read-only. Use `readOnly: false` only for authorized edits. Review defaults to uncommitted changes even when given a focus.

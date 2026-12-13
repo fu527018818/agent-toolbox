@@ -1,9 +1,7 @@
 import path from 'node:path';
 import { sessionReadOnly } from './state.mjs';
 
-const DEFAULT_EFFORT = new Map([
-  ['analyze', 'medium'], ['review', 'high'], ['execute', 'max'], ['resume', 'max']
-]);
+const MODES = new Set(['analyze', 'review', 'execute', 'resume']);
 
 export function reviewTarget(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -24,12 +22,13 @@ export function reviewTarget(value = {}) {
   return { uncommitted: !base && !commit, base: base?.trim(), commit: commit?.trim(), title };
 }
 
-export function normalizeRequest(options, provider, efforts) {
+export function normalizeRequest(options, provider, efforts, executionEffort) {
   const mode = options.mode ?? 'analyze';
-  if (!DEFAULT_EFFORT.has(mode)) throw new Error(`Invalid mode "${mode}".`);
+  if (!MODES.has(mode)) throw new Error(`Invalid mode "${mode}".`);
   if (options.dangerouslyBypass) throw new Error(`dangerouslyBypass is disabled in ${provider}-worker.`);
-  const effort = options.effort ?? DEFAULT_EFFORT.get(mode);
-  if (!efforts.has(effort)) throw new Error(`Invalid effort "${effort}".`);
+  const defaultEffort = mode === 'analyze' ? 'medium' : mode === 'review' ? 'high' : executionEffort;
+  const effort = options.effort ?? defaultEffort;
+  if (effort !== null && !efforts.has(effort)) throw new Error(`Invalid effort "${effort}".`);
   const cwd = path.resolve(options.cwd || process.cwd());
   const capacityThreshold = options.capacityThreshold ?? 2;
   if (!Number.isInteger(capacityThreshold) || capacityThreshold < 1) {
