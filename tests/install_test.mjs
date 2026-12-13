@@ -54,6 +54,20 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(agyConfig.entries[1].include_only.includes('gemini-worker'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-consult'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-web'), false);
+    const protocol = await fs.readFile(path.join(repository, 'shared', 'worker', 'protocol.md'), 'utf8');
+    for (const [worker, root] of [['gemini', codexSkills], ['codex', agyConfig.entries[1].path]]) {
+      const entry = path.join(root, worker + '-worker', 'scripts', 'run-' + worker + '.mjs');
+      const options = { env: environment, windowsHide: true, encoding: 'utf8', cwd: fixture };
+      assert.equal(execFileSync(process.execPath, [entry, '--protocol'], options), protocol);
+      const result = execFileSync(process.execPath, [entry], {
+        ...options, input: JSON.stringify({ mode: 'analyze', prompt: '检查 "a"\\n第二行', dryRun: true })
+      });
+      const preview = JSON.parse(result);
+      assert.equal(preview.ok, true);
+      assert.equal(preview.dryRun, true);
+      assert.equal(preview.readOnly, true);
+      assert.ok(preview.stdinPrompt.includes('检查 "a"\\n第二行'));
+    }
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(first.backups.codex, 'claude-consult', 'connection.json'), 'utf8')), config);
     config.host = 'updated.invalid';

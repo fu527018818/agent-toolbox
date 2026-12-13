@@ -5,7 +5,8 @@
 ## 目录归属
 
 ```text
-skills/                         九个技能的唯一源码，说明和界面元数据均为英文
+shared/worker/                  两个本地 Worker 共用的协作规范、请求校验、执行与结果处理
+skills/                         九个技能的入口，说明和界面元数据均为英文
   claude-web/
     scripts/vnc.cjs             本地执行，随技能一起安装
   claude-consult/
@@ -41,7 +42,9 @@ install.mjs                     本地技能目录链接安装器
 tests/                          本地安装器的隔离测试
 ```
 
-`skills/` 中的每个目录都是完整技能。`server/skills.json` 只选取技能名称；部署时从 `skills/` 读取源码，安装到服务器。技能源码只维护这一套。
+两个 Worker 各自保留技能入口、CLI 适配器和用法说明，运行时依赖仓库的 `shared/worker/`。请通过安装器引用仓库，单独复制 Worker 子目录会缺少公共模块。在仓库根目录运行 `node skills/codex-worker/scripts/run-codex.mjs --protocol` 或 `node skills/gemini-worker/scripts/run-gemini.mjs --protocol` 即可查看同一份规则。
+
+`server/skills.json` 只选取技能名称。部署时从 `skills/` 读取源码，安装到服务器。
 
 | 界面名称 | 技能源码 | 安装位置 |
 | --- | --- | --- |
@@ -118,7 +121,7 @@ node server/deploy.mjs
 node --test tests/install_test.mjs
 
 # PreToolUse 技能硬门禁钩子、codex-worker 与 gemini-worker 单元测试
-node --test tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs

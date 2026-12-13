@@ -2,6 +2,8 @@
 
 `scripts/run-codex.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. It uses only Node.js built-ins and invokes the local `codex` CLI (`CODEX_BIN` overrides the executable name).
 
+Run `node scripts/run-codex.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
+
 ## Request fields
 
 | Field | Type | Default | Description |
@@ -12,7 +14,7 @@
 | `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `medium` (`analyze`), `high` (`review`), `max` (`execute`/`resume`) | Overrides `model_reasoning_effort` for this call. |
 | `model` | string | config default | Optional explicit model override (`-m`). |
 | `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. Set `true` for complex tasks that may need multi-turn negotiation via `resume`. |
-| `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. `--last` is rejected. |
+| `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. Implicit session selection is rejected. |
 | `worktree` | boolean | `false` | Runs Codex in a new managed Git worktree (`--worktree`). Useful for parallel edits (keep concurrency <= 2). |
 | `addDir` | string[] | `[]` | Extra writable directories for `execute` (`--add-dir`). |
 | `review` | `{ uncommitted?, base?, commit?, title? }` | `{ uncommitted: true }` | Diff target for `review` mode. Supply at most one of `uncommitted`, `base`, or `commit`. |
@@ -22,6 +24,8 @@
 | `keepSkills` | boolean | `true` | Enabled by default so Codex can discover, read, and apply non-recursive skills (`SKILL.md`) while recursive delegation skills (`codex-worker`, `gemini-worker`, `claude-consult`, `claude-web`) stay blocked. Pass `false` for strict no-skills mechanical isolation. |
 | `keepPlugins` | boolean | `false` | Keep desktop plugins from `config.toml` enabled. |
 | `keepMcp` | boolean | `false` | Keep MCP servers from `config.toml` enabled. |
+| `readOnly` | boolean | inherited or `true` | Only applies to `resume`. Set `false` for authorized edits when needed. |
+| `progress` | boolean | `false` | Emit activity summaries to stderr every minute. |
 | `dryRun` | boolean | `false` | Return the resolved command and arguments without spawning Codex. |
 
 ## Isolation defaults
@@ -56,6 +60,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
 {
   "mode": "execute",
   "cwd": "D:/code/my-app",
+  "progress": true,
   "prompt": "In src/parser.ts only, replace the manual query-string loop with URLSearchParams while preserving duplicate keys. Do not edit other source files. Run `npm test` and report the exact command and exit code."
 }
 '@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
@@ -84,6 +89,7 @@ First call with `"persist": true` and capture `sessionId` from the JSON response
   "mode": "resume",
   "cwd": "D:/code/my-app",
   "sessionId": "<exact-session-id-from-step-1>",
+  "readOnly": false,
   "prompt": "Now update tests/parser.test.ts to cover empty values and rerun `npm test`."
 }
 '@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
@@ -94,6 +100,8 @@ First call with `"persist": true` and capture `sessionId` from the JSON response
 ```json
 {
   "ok": true,
+  "outcome": "completed",
+  "readOnly": true,
   "mode": "analyze",
   "effort": "medium",
   "exitCode": 0,

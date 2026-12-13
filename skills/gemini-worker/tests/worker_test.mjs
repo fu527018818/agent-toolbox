@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync, spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -93,6 +92,7 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
     assert.match(reviewCommit.stdinPrompt, /git show abc1234/);
 
     const resumeWrite = buildGeminiInvocation({
+      readOnly: false,
       mode: 'resume',
       cwd: tmp,
       sessionId: '055a398f-db14-4c5f-abbb-1bf03f8120a7',
@@ -210,34 +210,6 @@ test('runGemini aborts immediately on repeated capacity errors and ignores quote
     assert.equal(res.sessionId, 'cid-cap');
     assert.ok(elapsed < 10000, `Expected immediate abort, took ${elapsed} ms`);
     assert.ok(res.errors.some(e => /capacity/i.test(e)));
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('runGemini dryRun returns resolved invocation without spawning agy', async () => {
-  const res = await runGemini({ mode: 'analyze', prompt: 'Inspect files.', dryRun: true });
-  assert.equal(res.ok, true);
-  assert.equal(res.dryRun, true);
-  assert.equal(res.mode, 'analyze');
-  assert.equal(res.readOnly, true);
-  assert.ok(Array.isArray(res.args));
-});
-
-test('CLI executes main() when invoked through a directory junction/symlink', async () => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'gemini-worker-link-'));
-  const skillDir = fileURLToPath(new URL('../', import.meta.url));
-  const linkedDir = path.join(tmp, 'gemini-worker');
-  try {
-    await fs.symlink(skillDir, linkedDir, process.platform === 'win32' ? 'junction' : 'dir');
-    const out = execFileSync(process.execPath, [path.join(linkedDir, 'scripts', 'run-gemini.mjs')], {
-      input: JSON.stringify({ mode: 'analyze', prompt: 'Ping', dryRun: true }),
-      encoding: 'utf8',
-      windowsHide: true
-    });
-    const parsed = JSON.parse(out);
-    assert.equal(parsed.ok, true);
-    assert.equal(parsed.dryRun, true);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
