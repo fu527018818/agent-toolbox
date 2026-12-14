@@ -26,6 +26,7 @@ Run `node scripts/run-gemini.mjs --protocol` from this skill for common access, 
 | `sandbox` | boolean | `true` | Pass `--sandbox` and set `enableTerminalSandbox: true` in `--settings` (no-ops gracefully if OS sandboxing is unavailable). |
 | `readOnly` | boolean | inherited or `true` | Only applies to `resume`. Set `false` for authorized edits when needed. |
 | `progress` | boolean | `false` | Emit activity summaries to stderr every minute. |
+| `useSystemProxy` | boolean | `true` | On Windows, dynamically read the active Windows System Proxy (`HKCU\...\Internet Settings`) at runtime and override stale injected `http_proxy`/`https_proxy`/`all_proxy` env vars for the child process. Set `false` to inherit process env proxies as-is. |
 | `dryRun` | boolean | `false` | Return the resolved command, args, and session settings without spawning `agy`. |
 
 ## Isolation defaults

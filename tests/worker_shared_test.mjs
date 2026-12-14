@@ -176,6 +176,36 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
     a();
     b();
   });
+
+  test(name + ' propagates Windows system proxy to child env and respects useSystemProxy: false', async () => {
+    const staleEnv = {
+      ...env,
+      http_proxy: 'http://127.0.0.1:44015',
+      https_proxy: 'http://127.0.0.1:44015',
+      all_proxy: 'socks5h://127.0.0.1:44015'
+    };
+    const injectedProxy = { http: 'http://127.0.0.1:7897', https: 'http://127.0.0.1:7897' };
+    const seenEnvs = [];
+    const captureSpawn = {
+      systemProxy: injectedProxy,
+      spawnFn(_cmd, _args, spawnOpts) {
+        seenEnvs.push(spawnOpts.env);
+        return success.spawnFn();
+      }
+    };
+
+    const withProxy = await run({ ...common, platform: 'win32' }, staleEnv, captureSpawn);
+    assert.equal(withProxy.ok, true);
+    assert.equal(withProxy.proxy, 'http://127.0.0.1:7897');
+    assert.equal(seenEnvs[0].HTTPS_PROXY, 'http://127.0.0.1:7897');
+    assert.equal(seenEnvs[0].all_proxy, undefined);
+
+    const withoutProxy = await run({ ...common, platform: 'win32', useSystemProxy: false }, staleEnv, captureSpawn);
+    assert.equal(withoutProxy.ok, true);
+    assert.equal(withoutProxy.proxy, undefined);
+    assert.equal(seenEnvs[1].https_proxy, 'http://127.0.0.1:44015');
+    assert.equal(seenEnvs[1].all_proxy, 'socks5h://127.0.0.1:44015');
+  });
 }
 
 test('an ephemeral Codex run never records writable access', async () => {

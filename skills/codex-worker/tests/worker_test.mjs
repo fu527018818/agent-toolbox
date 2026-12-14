@@ -394,6 +394,10 @@ test('withWindowsSystemProxy dynamically overrides injected process proxy env va
     http: 'http://127.0.0.1:7890',
     https: 'http://127.0.0.1:7891'
   });
+  assert.deepEqual(parseWindowsProxyServer('socks=127.0.0.1:1080'), {
+    http: 'socks5h://127.0.0.1:1080',
+    https: 'socks5h://127.0.0.1:1080'
+  });
 
   const inputEnv = {
     https_proxy: 'http://127.0.0.1:44015',

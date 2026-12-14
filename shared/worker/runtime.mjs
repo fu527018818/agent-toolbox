@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { acquireSlot, rememberSession } from './state.mjs';
 import { createTranscript, summarize } from './result.mjs';
+import { withWindowsSystemProxy } from './windows-proxy.mjs';
 
 function killProcessTree(child) {
   if (!child || child.pid == null) return;
@@ -17,9 +18,16 @@ function killProcessTree(child) {
   }
 }
 
-export async function runWorker(adapter, options = {}, env = process.env, { spawnFn = spawn } = {}) {
-  const invocation = adapter.build(options, env);
-  const { command, args, cwd, mode, model, effort, serviceTier, proxy, readOnly, persist, settings, stdinPrompt } = invocation;
+export async function runWorker(adapter, options = {}, env = process.env, { spawnFn = spawn, systemProxy } = {}) {
+  const { env: proxyEnv, proxy: resolvedProxy } = withWindowsSystemProxy(env, {
+    enabled: options.useSystemProxy !== false,
+    platform: options.platform || process.platform,
+    systemProxy
+  });
+  const built = adapter.build(options, proxyEnv, { proxyResolved: true });
+  const proxy = built.proxy ?? resolvedProxy;
+  const invocation = { ...built, proxy, env: built.env ?? proxyEnv };
+  const { command, args, cwd, mode, model, effort, serviceTier, readOnly, persist, settings, stdinPrompt } = invocation;
   if (options.dryRun) {
     return { ok: true, dryRun: true, mode,
       ...(model !== undefined ? { model } : {}),
@@ -35,7 +43,7 @@ export async function runWorker(adapter, options = {}, env = process.env, { spaw
   try {
     // An explicit downgrade must survive a failed or interrupted continuation.
     if (invocation.sessionId && readOnly) rememberSession(adapter.provider, invocation, invocation.sessionId);
-    const result = await execute(adapter, invocation, env, spawnFn, options.progress);
+    const result = await execute(adapter, invocation, proxyEnv, spawnFn, options.progress);
     if (result.ok) rememberSession(adapter.provider, invocation, result.sessionId);
     return result;
   } finally {
