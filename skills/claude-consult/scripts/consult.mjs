@@ -153,7 +153,7 @@ async function exchange(config,payload,timeoutMs,control) {
     return {answer:{status:'cancelled',remoteExited:true},sentBytes:0,receivedBytes:0};
   const compressed=gzipSync(Buffer.from(JSON.stringify({...payload,proxy:config.proxy||null})));
   const input=compressed.toString('base64')+'\n';
-  const remote='python3 -u "$HOME/.local/lib/project-consult/remote_review.py"';
+  const remote='node "$HOME/.local/lib/project-consult/remote_review.mjs"';
   const args=['-T','-p',String(config.port),'-i',config.identityFile,
     '-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
     '-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','ConnectTimeout=12',

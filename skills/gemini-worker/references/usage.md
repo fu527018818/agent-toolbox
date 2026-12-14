@@ -1,8 +1,31 @@
 # Gemini Worker Usage
 
-By default, `scripts/run-gemini.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. For multiple turns in one process, see [Same-task reuse](#same-task-reuse). The wrapper uses only Node.js built-ins and invokes the local `agy` CLI (`AGY_BIN` overrides the executable name).
+By default, `scripts/run-gemini.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. For multiple turns in one process, see [Same-task reuse](#same-task-reuse). The wrapper invokes the local `agy` CLI (`AGY_BIN` overrides the executable name) and requires no npm packages. Windows turn binding uses Windows PowerShell and .NET Framework.
 
 Run `node scripts/run-gemini.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
+
+## Stop and cancellation
+
+On Windows, launch each managed worker as a dedicated Node process. Obtain the two identifiers for the current Codex turn in the Node REPL:
+
+```js
+const { thread_id, turn_id } = nodeRepl.requestMeta["x-codex-turn-metadata"];
+nodeRepl.write(JSON.stringify([thread_id, turn_id]));
+```
+
+Pass those exact values as CLI arguments. Keep them out of the prompt. For a stream, put `--stream` first.
+
+```text
+node scripts/run-gemini.mjs --codex-turn <thread_id> <turn_id>
+node scripts/run-gemini.mjs --stream --codex-turn <thread_id> <turn_id>
+```
+
+The Windows CLI requires this binding when `CODEX_THREAD_ID` is present. A new Codex turn needs a new process and new binding, even if it resumes the same AGY conversation. Standalone terminal examples below do not require a binding. Dry runs and `--protocol` start no job. Library imports never attach the host process to a job.
+
+- Use the existing [Interrupt hook](../../claude-consult/hooks.example.json) with its installed absolute path and trust it in Codex Settings → Hooks. Preserve any other hooks. Each worker checks the matching cancellation marker at launch, every 200 ms while running, and before accepting a result. It never writes Claude session bindings. The marker remains valid for other workers in the same turn.
+- For persisted threads, Node with built-in `node:sqlite` can also check the exact turn's status in Codex's local `thread_history_1.sqlite` index read-only. Only `interrupted` cancels. This fallback depends on the local Codex schema. It reads no transcript. Ephemeral threads require a working hook. An unavailable hook and missing index leave no cancellation signal.
+- The Windows PowerShell helper binds the wrapper to a private kill-on-close Job Object before starting AGY. Binding failure prevents launch. A cancellation exits the wrapper with code 1 and `abortedReason: "user_interrupt"`. Closing the last job handle also stops descendants if the wrapper dies. No background service is installed. An abrupt process kill can leave a slot for the next invocation to reclaim.
+- Do not retry an interrupted turn. Confirm exit before reporting that work stopped. Already written files remain on disk and requests already sent may incur usage.
 
 ## Request fields
 

@@ -30,13 +30,15 @@ hooks/                          Antigravity 生命周期钩子脚本
   skill-gate.mjs                PreToolUse 硬门禁：直接编辑或无技能模式校验 AGENTS.md 与点名 SKILL.md，默认 Codex 委托校验 AGENTS.md
 server/                         服务器独立安装的程序及其部署工具
   claude-consult/
-    remote_review.py            服务器桥接入口
-    run_control.py              服务器心跳超时、取消和进程组清理
-    history.py                  服务器会话历史入口
+    remote_review.mjs           服务器桥接入口
+    run_control.mjs             服务器心跳超时、取消和进程组清理
+    history.mjs                 服务器会话历史入口
+    runtime.mjs                 项目锁、运行环境和文件读写
+    snapshot.mjs                项目缓存和共享技能快照
   skills.json                   需要安装到 Claude 的技能名称
-  install.py                    服务器安装器
+  install.mjs                   服务器安装器
   deploy.mjs                    本地执行的 SSH 部署入口
-  tests/                        Linux 服务器测试
+  tests/                        服务器隔离测试，完整验证需要 Linux
 cloud-desktop/                  本地云桌面启动工具和连接模板
 install.mjs                     本地技能目录链接安装器
 tests/                          本地安装器的隔离测试
@@ -83,7 +85,9 @@ node install.mjs codex cursor
 
 `claude-web` 使用随附的 `scripts/vnc.cjs` 操作现有 noVNC 桌面，需要 Node.js 22+ 和 Chrome/Edge/Chromium，无需额外 npm 包。
 
-停止联动使用技能自带的 `scripts/interrupt.ps1`：
+Windows 上的 Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.ps1`。Codex 调用 Gemini 时须传入当前会话和回合 ID。点击停止后，同一回合的所有已绑定 Worker 及其 AGY 子进程会随之退出，已经写入的文件会保留。配置要求、备用信号和限制见 [Gemini 停止说明](skills/gemini-worker/references/usage.md#stop-and-cancellation)。
+
+配置共用的停止钩子时，请按以下步骤操作。
 
 1. 将 `hooks.example.json` 的 `Interrupt` 和 `SessionEnd` 合并到实际 Codex 配置目录的 `hooks.json`，保留其他钩子。新机器需替换示例中的 PowerShell 和脚本绝对路径。
 2. 在 Codex「设置 → Hooks」中信任这两项，并确认已启用。信任状态由本机管理，不随仓库迁移；变更定义后需重新检查。
@@ -92,23 +96,23 @@ node install.mjs codex cursor
 
 ## 服务器安装
 
-服务器使用运行 Claude 的普通用户，需要 Linux、Python 3 和已登录的 Claude CLI。本地从仓库根目录执行：
+本地和服务器均使用 Node.js 22+，无需安装额外 npm 包。服务器需要 Linux 和已登录的 Claude CLI，请使用运行 Claude 的普通用户，并确保非交互式 SSH 会话也能找到 `node`。从旧版升级时，先结束正在运行的咨询和手动历史会话，再从本地仓库根目录重新部署。
 
 ```powershell
 node server/deploy.mjs
 ```
 
-部署入口读取上述本机连接配置，也可通过第一个参数指定其他配置文件，通过 SSH 把程序和选定技能交给 `server/install.py`。安装目标为：
+部署入口读取上述本机连接配置，也可通过第一个参数指定其他配置文件，通过 SSH 把程序和选定技能交给 `server/install.mjs`。
 
 | 仓库来源 | 服务器安装目标 |
 | --- | --- |
-| `server/claude-consult/*.py` | `~/.local/lib/project-consult/` |
+| `server/claude-consult/*.mjs` | `~/.local/lib/project-consult/` |
 | 连接配置中的代理地址 | `~/.local/lib/project-consult/history-config.json` |
 | `skills/<server/skills.json 中的名称>/SKILL.md` | `~/.claude/skills/<名称>/SKILL.md` |
 | 安装器生成的描述和 SHA-256 目录 | `~/.claude/skills/.project-consult.json` |
 | 安装器生成的历史启动命令 | `~/.local/bin/claude-history` |
 
-本地 `claude-consult` 每次只发送任务数据，调用已安装的 `remote_review.py`。`run_control.py` 在服务器监测心跳并清理本次运行的进程组。安装器保留服务器上其他无关技能、会话和项目缓存。
+本地 `claude-consult` 每次只发送任务数据，调用已安装的 `remote_review.mjs`。`run_control.mjs` 在服务器监测心跳并清理本次运行的进程组。安装器保留服务器上其他无关技能、会话和项目缓存。
 
 修改服务器程序或上述五个共享技能后，重新执行部署命令。更新已有安装时，先结束正在运行的咨询；先部署服务器，再更新本地技能。安装器根据当前技能原始字节生成哈希目录，本仓库通过 `.gitattributes` 保持字节稳定。
 
@@ -120,18 +124,17 @@ node server/deploy.mjs
 # 隔离的链接安装、配置迁移和重复安装测试
 node --test tests/install_test.mjs
 
-# PreToolUse 技能硬门禁钩子、codex-worker 与 gemini-worker 单元测试
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/stream_test.mjs
+# 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/stream_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs
 ```
 
-在具有仓库源码的 Linux 环境运行：
+服务器隔离测试可在本地运行，无需 SSH 或 Claude 账号。完整验证请在 Linux 普通用户下运行，包含历史启动器、进程组清理和项目锁释放。
 
 ```sh
-python3 server/tests/install_test.py
-python3 server/tests/remote_stop_test.py
+node --test server/tests/install_test.mjs server/tests/snapshot_test.mjs server/tests/remote_stop_test.mjs
 ```
 
 `skills/claude-consult/tests/live_stop_test.mjs` 接受相同的可选连接配置参数，会发起真实 Claude 请求，仅在需要验证时手动运行。脚本测试不等于已验证桌面停止按钮。

@@ -68,10 +68,13 @@ export function acquireSlot(provider) {
       }
     }
     fs.writeFileSync(owner, '', { flag: 'wx' });
-    return () => {
+    function release() {
+      process.off('exit', release);
       fs.unlinkSync(owner);
       fs.rmdirSync(slot);
-    };
+    }
+    process.once('exit', release);
+    return release;
   }
   throw new Error(`Two ${provider} workers are already active. Wait for a free slot.`);
 }

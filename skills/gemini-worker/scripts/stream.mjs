@@ -29,7 +29,7 @@ function parseRequest(line, sessionId, readOnly) {
 
 export function runStream({
   input = process.stdin, output = process.stdout, diagnostics = process.stderr,
-  spawnFn = spawn, idleMs = 120000, env = process.env
+  spawnFn = spawn, idleMs = 120000, env = process.env, checkTurn
 } = {}) {
   const client = createInterface({ input, terminal: false, crlfDelay: Infinity });
   let child, release, options, invocation, sessionId, turn, idle, progress, grace;
@@ -84,6 +84,7 @@ export function runStream({
   }
 
   function complete(exitCode, aborted = false) {
+    checkTurn?.();
     clearInterval(progress);
     const parsed = turn.transcript.finish();
     const summary = summarize(invocation, parsed, {
@@ -168,6 +169,7 @@ export function runStream({
 
   function send(line) {
     if (closing || !line.trim()) return;
+    checkTurn?.();
     if (turn) throw new Error('Wait for the current result before sending another request.');
     clearTimeout(idle);
     const request = parseRequest(line, sessionId, invocation?.readOnly);

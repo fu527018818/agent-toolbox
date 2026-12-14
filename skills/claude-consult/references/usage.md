@@ -155,7 +155,9 @@ Each normal turn uses two SSH connections:
 1. Combine CLI readiness with an inventory of missing/corrupt content hashes.
 2. Send the current file manifest, context/results, and only missing contents, then receive guidance.
 
-Requests are gzip-compressed. The client invokes the installed `~/.local/lib/project-consult/remote_review.py` on the server; it sends no executable source code. The analysis channel stays open for cancellation and heartbeat frames; these small control frames are not included in the reported source/payload byte totals. User content travels as encoded stdin data; none is interpolated into shell commands. There is no background watcher or two-way synchronization.
+Use Node.js 22+ locally and on the Linux server. Ensure `node` is on the non-interactive SSH path. Finish existing consultations and manual history sessions, then run `node server/deploy.mjs` before using the updated client.
+
+Requests are gzip-compressed. The client invokes the installed `~/.local/lib/project-consult/remote_review.mjs` on the server. It sends no executable source code. The analysis channel stays open for cancellation and heartbeat frames. These small control frames are excluded from the reported source and payload byte totals. User content travels as encoded stdin data and is never interpolated into shell commands. There is no persistent watcher or two-way synchronization.
 
 Project identity is derived from the canonical local project path and destination; only its opaque digest is sent. On Windows, path case does not create a separate identity. Two different checkouts have separate caches even if their repository names match.
 
@@ -225,9 +227,10 @@ prove the actual Stop button has been wired up.
   EOF cancels the run; fifteen seconds without a heartbeat expires its lease.
   There is no permanent local polling service.
 - The server targets its recorded process group, first TERM, then KILL after
-  three seconds if necessary. A separate run-scoped guard handles helper death
-  and retains the project's lock through cleanup. The child also binds its
-  lifetime to the helper before exec. Other runs and manual history terminals
+  three seconds if necessary. A detached Node.js supervisor owns the project
+  lock and the Claude process. If the SSH helper dies, its IPC channel closes
+  and the supervisor cleans up the group before releasing the lock.
+  Other runs and manual history terminals
   are outside this cancellation scope.
 - Late results from an interrupted turn are discarded. `ensureCurrent` rejects
   its old guidance even if the selected source hashes still match.
@@ -243,7 +246,7 @@ are transport metadata, not Claude prompt materials. The existing read-only
 snapshot and Japanese/Chinese language rules remain in force.
 
 Validation helpers:
-- `server/tests/remote_stop_test.py`: isolated processes; cancellation, EOF, lease expiry,
+- `server/tests/remote_stop_test.mjs` covers cancellation, EOF, lease expiry,
   helper death, descendant cleanup, lock release, and run isolation; no model call.
 - `tests/local_stop_test.mjs`: directly invokes the short PowerShell hook on
   isolated fixtures; verifies correct turn matching, recovery, and stale-result rejection.
