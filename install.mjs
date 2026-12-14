@@ -38,6 +38,24 @@ if (selected.includes('codex') && !await info(defaultConnectionFile) && await in
 const installed = [];
 const configured = [];
 const backups = {};
+
+async function installAntigravityStop(directory, sourceRoot) {
+  const file = path.join(directory, 'hooks.json');
+  const config = await info(file) ? JSON.parse(await fs.readFile(file, 'utf8')) : {};
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected hook groups in ' + file);
+  const key = 'agent-toolbox-codex-worker';
+  const command = 'node "' + sourceRoot + '/codex-worker/scripts/antigravity-turn.mjs"';
+  const current = config[key];
+  if (current?.Stop?.some(hook => hook.command === command)) return;
+  if (current && (current.Stop?.length !== 1 ||
+      !current.Stop[0].command?.endsWith('/codex-worker/scripts/antigravity-turn.mjs"'))) {
+    throw new Error('Cannot replace a custom hook group ' + key + ' in ' + file);
+  }
+  config[key] = { ...current, Stop: [{ type: 'command', timeout: 5, ...current?.Stop[0], command }] };
+  await fs.writeFile(file, JSON.stringify(config, null, 2) + '\n', 'utf8');
+  configured.push({ agent: 'antigravity', file, hook: key });
+}
+
 for (const agent of selected) {
   const profile = profiles[agent];
   if (profile.type === 'skills-json') {
@@ -65,6 +83,7 @@ for (const agent of selected) {
       await fs.writeFile(profile.file, `${JSON.stringify({ ...config, entries }, null, 2)}\n`, 'utf8');
       configured.push({ agent, file: profile.file, path: sourceRoot, skills: profile.skills });
     }
+    if (process.platform === 'win32') await installAntigravityStop(path.dirname(profile.file), sourceRoot);
     continue;
   }
   await fs.mkdir(profile.directory, { recursive: true });

@@ -19,6 +19,7 @@ Before the first delegation, read the [shared protocol](../../shared/worker/prot
 Resolve `scripts/run-codex.mjs` from this skill. Send one UTF-8 JSON request via stdin and inspect the single JSON summary on stdout. See [usage](references/usage.md) for fields and examples. Use `dryRun: true` to preview.
 
 - Codex uses `exec --json`. Set `persist: true` on the initial request if follow-up is likely. Otherwise the session is ephemeral.
+- On Windows, launch the wrapper directly in AGY's `run_command` and preserve the inherited environment. Do not detach the process or reuse it across turns. If the user cancels, stop work and never retry automatically, even if no summary arrives. Inspect partial edits before resuming. See [Stop and cancellation](references/usage.md#stop-and-cancellation).
 - Use `worktree: true` for isolated edits when appropriate. Review uses native `exec review` with the focus in developer instructions.
 - Preserve host developer instructions. The wrapper suppresses hooks, notifications, plugins and MCP by default and disables recursive delegation skills.
 

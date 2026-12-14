@@ -13,16 +13,19 @@ export async function runGemini(options, env, dependencies) {
 if (isMainEntry(import.meta.url)) {
   if (process.argv[2] === '--stream') {
     const { runStream } = await import('./stream.mjs');
+    let turn;
     try {
-      process.exitCode = await runStream({ checkTurn: bindCodexTurn(process.argv.slice(3)) });
+      turn = bindCodexTurn(process.argv.slice(3));
+      process.exitCode = await runStream({ checkTurn: turn?.check });
     } catch (error) {
       process.stdout.write(JSON.stringify({ ok: false, outcome: 'failed', error: error.message }) + '\n');
       process.exitCode = 1;
+    } finally {
+      turn?.close();
     }
   } else {
-    await main(options => {
-      const checkTurn = options.dryRun ? undefined : bindCodexTurn(process.argv.slice(2));
-      return runGemini(options, process.env, { checkTurn });
-    });
+    await main(options => runGemini(options, process.env, {
+      bindTurn: () => bindCodexTurn(process.argv.slice(2))
+    }));
   }
 }

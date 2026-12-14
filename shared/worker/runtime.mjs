@@ -17,7 +17,7 @@ export function killProcessTree(child) {
   }
 }
 
-export async function runWorker(adapter, options = {}, env = process.env, { spawnFn = spawn, checkTurn } = {}) {
+export async function runWorker(adapter, options = {}, env = process.env, { spawnFn = spawn, bindTurn } = {}) {
   const invocation = adapter.build(options, env);
   const { command, args, cwd, mode, effort, readOnly, persist, settings, stdinPrompt } = invocation;
   if (options.dryRun) {
@@ -26,16 +26,19 @@ export async function runWorker(adapter, options = {}, env = process.env, { spaw
       ...(settings ? { settings } : {}), stdinPrompt };
   }
 
-  const release = acquireSlot(adapter.provider);
+  const { owner, release } = acquireSlot(adapter.provider);
+  let turn;
   try {
+    turn = bindTurn?.(owner);
     // An explicit downgrade must survive a failed or interrupted continuation.
     if (invocation.sessionId && readOnly) rememberSession(adapter.provider, invocation, invocation.sessionId);
-    checkTurn?.();
+    turn?.check();
     const result = await execute(adapter, invocation, env, spawnFn, options.progress);
-    checkTurn?.();
+    turn?.check();
     if (result.ok) rememberSession(adapter.provider, invocation, result.sessionId);
     return result;
   } finally {
+    turn?.close();
     release();
   }
 }

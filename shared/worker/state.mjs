@@ -51,10 +51,13 @@ function reclaim(slot) {
   }
 }
 
+export function workerSlots(provider) {
+  return [0, 1].map(index => path.join(root, provider + '-' + index + '.lock'));
+}
+
 export function acquireSlot(provider) {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  for (let index = 0; index < 2; index++) {
-    const slot = path.join(root, provider + '-' + index + '.lock');
+  for (const slot of workerSlots(provider)) {
     const owner = path.join(slot, String(process.pid));
     try {
       fs.mkdirSync(slot);
@@ -74,7 +77,7 @@ export function acquireSlot(provider) {
       fs.rmdirSync(slot);
     }
     process.once('exit', release);
-    return release;
+    return { owner, release };
   }
   throw new Error(`Two ${provider} workers are already active. Wait for a free slot.`);
 }

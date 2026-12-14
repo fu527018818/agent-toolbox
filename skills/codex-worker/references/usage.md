@@ -4,6 +4,16 @@
 
 Run `node scripts/run-codex.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
 
+## Stop and cancellation
+
+On Windows, run `node install.mjs antigravity` from the repository root. This adds a named `Stop` hook to `~/.gemini/config/hooks.json` alongside existing groups. Reopen AGY if the new group is missing from `/hooks`.
+
+- Start the dedicated Node CLI directly from AGY. It reads `ANTIGRAVITY_CONVERSATION_ID` from the command environment. Do not invent an ID, reuse a Codex session ID, or launch through a detached terminal. No extra CLI arguments are needed.
+- Before starting Codex, Windows PowerShell binds the wrapper to a private kill-on-close Job Object. If AGY terminates the command directly, Windows reaps Codex and its descendants even without a hook or final JSON. Job setup failure prevents launch.
+- When AGY emits `Stop` with `terminationReason: "USER_CANCELED"`, the hook flags all currently attached Codex workers of that conversation. Each polls its own slot every 200 ms and checks before launch and before accepting a result. A cooperative cancellation returns `abortedReason: "user_interrupt"` and exit code 1. A normal Stop detaches the current workers so a later cancellation does not affect them.
+- The hook uses a conversation hash in the existing temporary slot file. AGY does not supply a distinct turn ID in Stop. The hook cannot target work started after that event or distinguish overlapping turns in a single conversation. A host that leaves the command running and sends no cancellation event provides no stop signal.
+- Dry runs, protocol output, library calls and standalone shells without the AGY conversation variable do not join a job. Abrupt exits can leave a stale slot, reclaimed on the next invocation. Files already written remain on disk and submitted requests may still consume quota.
+
 ## Request fields
 
 | Field | Type | Default | Description |

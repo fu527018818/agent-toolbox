@@ -161,20 +161,20 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
   });
 
   test(name + ' limits concurrent runs, permits previews and releases on errors', async () => {
-    const releaseOne = acquireSlot(name);
-    const releaseTwo = acquireSlot(name);
+    const first = acquireSlot(name);
+    const second = acquireSlot(name);
     try {
       await assert.rejects(run(common, env, success), /already active/);
       assert.equal((await dry({})).dryRun, true);
     } finally {
-      releaseOne();
-      releaseTwo();
+      first.release();
+      second.release();
     }
     await assert.rejects(run(common, env, { spawnFn() { throw new Error('mock failure'); } }), /mock failure/);
     const a = acquireSlot(name);
     const b = acquireSlot(name);
-    a();
-    b();
+    a.release();
+    b.release();
   });
 }
 
@@ -205,8 +205,8 @@ test('an exited wrapper cannot permanently occupy the two slots', () => {
   execFileSync(process.execPath, ['--input-type=module', '-e',
     `import { acquireSlot } from '${url}'; acquireSlot('codex'); acquireSlot('codex');`
   ], { env, windowsHide: true });
-  const release = acquireSlot('codex');
+  const first = acquireSlot('codex');
   const second = acquireSlot('codex');
-  release();
-  second();
+  first.release();
+  second.release();
 });

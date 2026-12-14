@@ -130,7 +130,7 @@ export function runStream({
   }
 
   function start() {
-    release = acquireSlot('gemini');
+    release = acquireSlot('gemini').release;
     invocation = buildGeminiInvocation(options, env);
     child = spawnFn(invocation.command, invocation.args, {
       cwd: invocation.cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']

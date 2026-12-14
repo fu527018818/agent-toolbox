@@ -146,9 +146,9 @@ function assertSlotsFree() {
   const first = acquireSlot('gemini');
   try {
     const second = acquireSlot('gemini');
-    second();
+    second.release();
   } finally {
-    first();
+    first.release();
   }
 }
 

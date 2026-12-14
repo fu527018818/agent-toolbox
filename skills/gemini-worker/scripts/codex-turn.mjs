@@ -2,8 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { bindWorkerJob } from '../../../shared/worker/job.mjs';
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
@@ -13,16 +12,6 @@ export function interruptMarker(threadId, turnId) {
   if (!uuid.test(threadId) || !uuid.test(turnId)) throw new Error('Expected Codex thread and turn UUIDs.');
   const hash = createHash('sha256').update(threadId.toLowerCase()).digest('hex');
   return path.join(os.homedir(), '.cache', 'claude-consult', 'chats', hash, 'cancelled-turns', turnId + '.json');
-}
-
-function bindJob() {
-  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = fileURLToPath(new URL('./bind-job.ps1', import.meta.url));
-  const result = spawnSync(powershell, [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-File', script, String(process.pid)
-  ], { windowsHide: true, encoding: 'utf8', timeout: 10000 });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error('Cannot bind Gemini worker to a Windows job. ' + result.stderr.trim());
 }
 
 // Some Windows installations cannot start the hook's outer PowerShell.
@@ -61,22 +50,10 @@ export function bindCodexTurn(args) {
   if (thread && thread.toLowerCase() !== threadId.toLowerCase()) throw new Error('Wrong Codex thread.');
   if (process.platform !== 'win32') throw new Error('--codex-turn requires Windows.');
 
-  const interrupted = interruptedTurn(threadId, turnId);
-  function check() {
-    if (!fs.existsSync(marker) && !interrupted?.()) return;
-    const message = { ok: false, outcome: 'failed', abortedReason: 'user_interrupt',
-      error: 'Codex interrupted this turn. Inspect changes before resuming.' };
-    try { fs.writeSync(1, JSON.stringify(message) + '\n'); }
-    finally { process.exit(1); }
-  }
-
   // The hook skips unknown chats. Register before job setup, and leave shared
   // cancellation markers in place for other workers and late starts.
   const dir = path.dirname(path.dirname(marker));
   fs.mkdirSync(dir, { recursive: true });
-  check();
-  bindJob();
-  check();
-  setInterval(check, 200).unref();
-  return check;
+  const interrupted = interruptedTurn(threadId, turnId);
+  return bindWorkerJob('Codex', () => fs.existsSync(marker) || interrupted?.());
 }

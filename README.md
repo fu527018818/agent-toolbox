@@ -85,9 +85,14 @@ node install.mjs codex cursor
 
 `claude-web` 使用随附的 `scripts/vnc.cjs` 操作现有 noVNC 桌面，需要 Node.js 22+ 和 Chrome/Edge/Chromium，无需额外 npm 包。
 
-Windows 上的 Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.ps1`。Codex 调用 Gemini 时须传入当前会话和回合 ID。点击停止后，同一回合的所有已绑定 Worker 及其 AGY 子进程会随之退出，已经写入的文件会保留。配置要求、备用信号和限制见 [Gemini 停止说明](skills/gemini-worker/references/usage.md#stop-and-cancellation)。
+### Windows 停止联动
 
-配置共用的停止钩子时，请按以下步骤操作。
+两个 Worker 共用 `shared/worker/` 下的 Windows Job Object。每次调用单独管理一组进程，Worker 退出时系统会回收它启动的 CLI 和子进程。已写入的文件会保留。
+
+- **AGY 调用 Codex** 时，直接在 AGY 的命令工具中启动 Worker。运行 `node install.mjs antigravity` 会将独立的 `Stop` 钩子合并到 `~/.gemini/config/hooks.json`，保留其他钩子。AGY 可以直接结束命令，也可以通过 `USER_CANCELED` 通知当前会话的 Worker。会话隔离和限制见 [Codex Worker 停止说明](skills/codex-worker/references/usage.md#stop-and-cancellation)。
+- **Codex 调用 Gemini** 时须传入当前会话和回合 ID。Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.ps1`。同一回合的已绑定 Worker 收到中断信号后会退出。配置要求、备用信号和限制见 [Gemini Worker 停止说明](skills/gemini-worker/references/usage.md#stop-and-cancellation)。
+
+配置 Codex 端的共用停止钩子时，请按以下步骤操作。
 
 1. 将 `hooks.example.json` 的 `Interrupt` 和 `SessionEnd` 合并到实际 Codex 配置目录的 `hooks.json`，保留其他钩子。新机器需替换示例中的 PowerShell 和脚本绝对路径。
 2. 在 Codex「设置 → Hooks」中信任这两项，并确认已启用。信任状态由本机管理，不随仓库迁移；变更定义后需重新检查。
@@ -125,7 +130,7 @@ node server/deploy.mjs
 node --test tests/install_test.mjs
 
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/stream_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/stream_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs

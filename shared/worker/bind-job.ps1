@@ -1,5 +1,5 @@
 # A short-lived helper. The dedicated Node wrapper owns the only lasting job
-# handle. Assign it before it starts AGY so even early descendants join the job.
+# handle. Bind before launching either CLI so even early descendants join the job.
 param([Parameter(Mandatory)][int]$WorkerPid)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'

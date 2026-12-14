@@ -13,6 +13,8 @@ test('link selected skills, preserve local data, and repeat without replacing li
   const codexSkills = path.join(codexHome, 'skills');
   const cursorSkills = path.join(fixture, '.cursor', 'skills');
   const antigravitySkillsJson = path.join(fixture, '.gemini', 'config', 'skills.json');
+  const hooksFile = path.join(path.dirname(antigravitySkillsJson), 'hooks.json');
+  const existingHook = { Stop: [{ type: 'command', command: 'echo existing' }] };
   const legacy = path.join(codexSkills, 'claude-consult');
   const config = { host: 'fixture.invalid', user: 'fixture', port: 22 };
   const environment = { ...process.env, HOME: fixture, USERPROFILE: fixture, CODEX_HOME: codexHome };
@@ -24,6 +26,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     await fs.mkdir(path.join(cursorSkills, 'personal'), { recursive: true });
     await fs.writeFile(path.join(cursorSkills, 'personal', 'SKILL.md'), 'personal skill');
     await fs.mkdir(path.dirname(antigravitySkillsJson), { recursive: true });
+    await fs.writeFile(hooksFile, JSON.stringify({ personal: existingHook }));
     await fs.writeFile(antigravitySkillsJson, JSON.stringify({ entries: [{ path: '~/personal-skills' }] }, null, 2));
     const invoke = () => JSON.parse(execFileSync(process.execPath,
       [path.join(repository, 'install.mjs'), 'codex', 'cursor', 'claude', 'antigravity'],
@@ -32,7 +35,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(first.linked.filter(x => x.agent === 'codex').length, 8);
     assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 5);
     assert.equal(first.linked.filter(x => x.agent === 'claude').length, 5);
-    assert.equal(first.configured.length, 1);
+    assert.equal(first.configured.length, process.platform === 'win32' ? 2 : 1);
     assert.equal(first.configured[0].agent, 'antigravity');
     assert.equal(first.configured[0].skills.length, 6);
     for (const item of first.linked) {
@@ -48,6 +51,12 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(await fs.lstat(path.join(cursorSkills, 'codex-worker')).catch(e => e.code), 'ENOENT');
     assert.equal(await fs.lstat(path.join(cursorSkills, 'gemini-worker')).catch(e => e.code), 'ENOENT');
     const agyConfig = JSON.parse(await fs.readFile(antigravitySkillsJson, 'utf8'));
+    const hooks = JSON.parse(await fs.readFile(hooksFile, 'utf8'));
+    assert.deepEqual(hooks.personal, existingHook);
+    if (process.platform === 'win32') {
+      const [stop] = hooks['agent-toolbox-codex-worker'].Stop;
+      assert.equal(stop.command, 'node "' + agyConfig.entries[1].path + '/codex-worker/scripts/antigravity-turn.mjs"');
+    }
     assert.equal(agyConfig.entries.length, 2);
     assert.deepEqual(agyConfig.entries[0], { path: '~/personal-skills' });
     assert.equal(agyConfig.entries[1].include_only.includes('codex-worker'), true);
@@ -93,6 +102,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     const repeated = invoke();
     assert.deepEqual(repeated.linked, []);
     assert.equal(repeated.configured, undefined);
+    assert.deepEqual(JSON.parse(await fs.readFile(hooksFile, 'utf8')), hooks);
     assert.equal(repeated.backups, undefined);
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);
   } finally {
