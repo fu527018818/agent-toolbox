@@ -1,4 +1,4 @@
 interface:
   display_name: "Repository Audit"
-  short_description: "Trace ownership and simplify repository-wide code"
-  default_prompt: "Use $audit-refactor-project to audit this repository, simplify root causes, and verify that natural failures remain visible."
+  short_description: "Audit ownership and performance across modules"
+  default_prompt: "Use $audit-refactor-project to audit this repository read-only and rank findings by evidence and impact without editing files."

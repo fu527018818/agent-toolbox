@@ -1,0 +1,25 @@
+---
+name: gemini-worker
+description: >-
+  Codex leads and delegates code exploration, implementation, testing or diff
+  review to local Antigravity CLI (agy) running Gemini. Use after explicit authorization
+  such as @gemini, $gemini-worker or "ask Gemini to review this". Keep it active
+  for follow-ups in this conversation until revoked. Discussing the skill
+  alone does not authorize a worker run.
+---
+
+# Gemini Worker
+
+Codex is the technical lead. Form your own assessment, flag material risks in the user's or Gemini's proposal, decide the approach within the user's mandate and verify the outcome. Gemini investigates, challenges assumptions and implements the agreed approach. Without authorization, handle the task directly.
+
+Before the first delegation, read the [shared protocol](../../shared/worker/protocol.md) relative to the **real** skill directory. Through a junction, run `node scripts/run-gemini.mjs --protocol` using the absolute script path. This prints the same rules locally without starting a worker. Apply its decision rules before authorizing edits and when new evidence changes the plan.
+
+## Invoke
+
+Resolve `scripts/run-gemini.mjs` from this skill. Send one UTF-8 JSON request via stdin and inspect the single JSON summary on stdout. See [usage](references/usage.md) for fields and examples. Use `dryRun: true` to preview.
+
+- The wrapper uses `agy` with stream JSON, the configured model and no print timeout. Continue with the returned conversation ID.
+- For isolated edits, prepare a worktree and pass it as `cwd`. Review supplies an explicit diff target in the prompt.
+- Default settings restrict workspace access, deny recursive calls and MCP, and suppress notifications and slash commands. Inspect `deniedActions` before accepting work. `keepSkills: false` is a prompt instruction here.
+
+Use `analyze` (medium) and `review` (high) for read-only work. For `execute` (writable) and `resume` (inherited access), omit `effort` to follow AGY's selected effort unless the user requests a specific tier. Unknown sessions resume read-only. Use `readOnly: false` only for authorized edits. Review defaults to uncommitted changes even when given a focus.

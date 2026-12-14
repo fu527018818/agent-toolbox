@@ -5,7 +5,8 @@
 ## 目录归属
 
 ```text
-skills/                         九个技能的唯一源码，说明和界面元数据均为英文
+shared/worker/                  两个本地 Worker 共用的协作规范、请求校验、执行与结果处理
+skills/                         十个技能的入口，说明和界面元数据均为英文
   claude-web/
     scripts/vnc.cjs             本地执行，随技能一起安装
   claude-consult/
@@ -17,6 +18,10 @@ skills/                         九个技能的唯一源码，说明和界面元
     references/
     tests/                      参数构建与 JSONL 解析测试
   dev-workflow/                 Antigravity + Codex 多阶段开发工作流路由技能
+  gemini-worker/
+    scripts/run-gemini.mjs      本地无头调用 Antigravity CLI（agy）的执行包装脚本（默认跟随 agy 模型，屏蔽递归委托与桌面噪音）
+    references/
+    tests/                      参数构建与 stream-json 解析测试
   audit-refactor-project/
   code-analysis/
   concise-plan-docs/
@@ -38,7 +43,9 @@ install.mjs                     本地技能目录链接安装器
 tests/                          本地安装器的隔离测试
 ```
 
-`skills/` 中的每个目录都是完整技能。`server/skills.json` 只选取技能名称；部署时从 `skills/` 读取源码，安装到服务器。技能源码只维护这一套。
+两个 Worker 各自保留技能入口、CLI 适配器和用法说明，运行时依赖仓库的 `shared/worker/`。请通过安装器引用仓库，单独复制 Worker 子目录会缺少公共模块。在仓库根目录运行 `node skills/codex-worker/scripts/run-codex.mjs --protocol` 或 `node skills/gemini-worker/scripts/run-gemini.mjs --protocol` 即可查看同一份规则。
+
+`server/skills.json` 只选取技能名称。部署时从 `skills/` 读取源码，安装到服务器。
 
 | 界面名称 | 技能源码 | 安装位置 |
 | --- | --- | --- |
@@ -49,6 +56,7 @@ tests/                          本地安装器的隔离测试
 | Tidy Code | `skills/tidy-code` | Codex、Cursor、Claude、Antigravity |
 | Claude Analysis, Codex Execution | `skills/claude-consult` | 本地 Codex |
 | Claude Web | `skills/claude-web` | 本地 Codex |
+| Gemini Worker | `skills/gemini-worker` | 本地 Codex |
 | Codex Worker | `skills/codex-worker` | 本地 Antigravity |
 | Development Workflow | `skills/dev-workflow` | 本地 Antigravity |
 
@@ -66,12 +74,12 @@ node install.mjs codex
 
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 五个通用开发技能 |
+| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 六个技能（五个通用开发技能 + `gemini-worker`，不含 `codex-worker`）；Claude 相关技能由 `codex-claude` 单独安装 |
 | Cursor | `~/.cursor/skills/` | 表中的五个开发技能 |
 | 本地 Claude | `~/.claude/skills/` | 五个开发技能；显式运行 `node install.mjs claude` 安装 |
 | Antigravity | `~/.gemini/config/skills.json` | 五个开发技能 + `codex-worker` + `dev-workflow`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
 
-省略参数时仅安装 Codex 的五个通用技能。需要 Cursor 时显式运行 `node install.mjs cursor`；需要 Claude 相关的 Codex 技能时运行 `node install.mjs codex-claude`。原有同名目录移到各工具真实配置目录中的 `skill-backups/<时间>/`，与技能入口位于同一磁盘并处于扫描目录之外；其他技能、`.system` 和插件保持原位。重复执行会保留正确的链接。移动仓库后重新运行安装器，更新链接目标。
+省略参数时仅安装 Codex 的五个通用技能与 `gemini-worker`。需要 Cursor 时显式运行 `node install.mjs cursor`；需要 Claude 相关的 Codex 技能时运行 `node install.mjs codex-claude`。原有同名目录移到各工具真实配置目录中的 `skill-backups/<时间>/`，与技能入口位于同一磁盘并处于扫描目录之外；其他技能、`.system` 和插件保持原位。重复执行会保留正确的链接。移动仓库后重新运行安装器，更新链接目标。
 
 `claude-consult` 的本机连接配置保存在 `~/.config/agent-toolbox/claude-consult.json`，独立于仓库与链接。显式安装 `codex-claude` 时会从旧 Codex 技能目录中的 `connection.json` 迁移配置，保留已有的新配置。新机器使用 `skills/claude-consult/connection.example.json` 填写该文件，设置 SSH 地址、用户、可执行文件和私钥路径；私钥单独保管。运行接口的 `configFile` 参数和服务器部署命令的可选参数可指定其他配置文件。
 
@@ -114,8 +122,8 @@ node server/deploy.mjs
 # 隔离的链接安装、配置迁移和重复安装测试
 node --test tests/install_test.mjs
 
-# PreToolUse 技能硬门禁钩子与 codex-worker 单元测试
-node --test tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs
+# PreToolUse 技能硬门禁钩子、codex-worker 与 gemini-worker 单元测试
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs

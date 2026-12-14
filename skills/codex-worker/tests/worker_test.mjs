@@ -12,7 +12,6 @@ import {
   discoverConfigSuppressions,
   discoverDefaultEffort,
   discoverDefaultModel,
-  formatProgressEvent,
   parseJsonlOutput,
   parseWindowsProxyServer,
   readExistingDeveloperInstructions,
@@ -77,7 +76,7 @@ test('readExistingDeveloperInstructions parses top-level TOML strings and ignore
 test('buildCodexInvocation enables non-recursive skills by default and supports keepSkills: false isolation', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-inv-'));
   const env = { ...process.env, CODEX_HOME: tmp };
-  const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
+  const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="gemini-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
   try {
     await fs.writeFile(path.join(tmp, 'config.toml'), [
       'model = "gpt-6-luna"',
@@ -172,9 +171,9 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       cwd: tmp,
       prompt: 'Review auth changes.'
     }, env);
-    assert.equal(reviewPromptOnly.args.includes('--uncommitted'), false);
-    assert.equal(reviewPromptOnly.args.at(-1), '-');
-    assert.ok(reviewPromptOnly.stdinPrompt.includes(WORKER_PREAMBLE));
+    assert.ok(reviewPromptOnly.args.includes('--uncommitted'));
+    assert.equal(reviewPromptOnly.stdinPrompt, null);
+    assert.match(getDevInst(reviewPromptOnly.args), /Review auth changes\./);
 
     const resume = buildCodexInvocation({
       mode: 'resume',
@@ -335,81 +334,6 @@ test('discoverDefaultModel and discoverDefaultEffort read top-level config.toml 
     await fs.writeFile(path.join(tmp, 'config.toml'), 'model = "gpt-6-luna"\nmodel_reasoning_effort = "low"\n[desktop]\nmodel = "ignored"\nmodel_reasoning_effort = "max"\n');
     assert.equal(discoverDefaultModel(tmp), 'gpt-6-luna');
     assert.equal(discoverDefaultEffort(tmp), 'low');
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('formatProgressEvent summarizes key Codex milestones into concise single lines', () => {
-  assert.equal(
-    formatProgressEvent({ type: 'thread.started', thread_id: '01a21612-ed2f-77d2' }, 1000),
-    '[00:01] session 01a21612 started'
-  );
-  assert.equal(formatProgressEvent({ type: 'turn.started' }, 2000), '[00:02] thinking...');
-  assert.equal(
-    formatProgressEvent({ type: 'item.started', item: { type: 'command_execution', command: 'pnpm build' } }, 65000),
-    '[01:05] run: pnpm build'
-  );
-  assert.equal(
-    formatProgressEvent({ type: 'item.completed', item: { type: 'command_execution', command: 'pnpm build', exit_code: 0 } }, 125000),
-    '[02:05] run done (exit 0): pnpm build'
-  );
-  assert.equal(
-    formatProgressEvent({
-      type: 'item.completed',
-      item: {
-        type: 'file_change',
-        changes: [
-          { path: 'src/a.js', kind: 'update' },
-          { path: 'src/b.js', kind: 'update' },
-          { path: 'src/c.js', kind: 'add' },
-          { path: 'src/d.js', kind: 'update' }
-        ]
-      }
-    }, 10000),
-    '[00:10] edit: src/a.js, src/b.js, src/c.js +1'
-  );
-  assert.equal(
-    formatProgressEvent({ type: 'turn.completed', usage: { input_tokens: 1200, output_tokens: 80 } }, 130000),
-    '[02:10] turn done (in=1200, out=80)'
-  );
-  assert.equal(formatProgressEvent({ type: 'item.started', item: { type: 'reasoning', text: 'hidden' } }, 3000), null);
-});
-
-test('runCodex emits progress lines when enabled and stays silent when progress: false', async () => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-prog-'));
-  try {
-    await fs.writeFile(path.join(tmp, 'exec'), [
-      'console.log(JSON.stringify({ type: "thread.started", thread_id: "tid-prog-1" }));',
-      'console.log(JSON.stringify({ type: "turn.started" }));',
-      'console.log(JSON.stringify({ type: "item.started", item: { type: "command_execution", command: "pnpm test" } }));',
-      'console.log(JSON.stringify({ type: "item.completed", item: { type: "file_change", changes: [{ path: "src/app.js", kind: "update" }] } }));',
-      'console.log(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "pnpm test", exit_code: 0 } }));',
-      'console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "All good" } }));',
-      'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 20 } }));'
-    ].join('\n'));
-
-    const lines = [];
-    const env = { ...process.env, CODEX_HOME: tmp, CODEX_BIN: process.execPath };
-    const res = await runCodex(
-      { mode: 'execute', cwd: tmp, prompt: 'Test progress.', onProgress: (line) => lines.push(line) },
-      env
-    );
-    assert.equal(res.ok, true);
-    assert.equal(res.lastMessage, 'All good');
-    assert.ok(lines.some(l => /codex execute \|/.test(l)));
-    assert.ok(lines.some(l => /run: pnpm test/.test(l)));
-    assert.ok(lines.some(l => /edit: src\/app\.js/.test(l)));
-    assert.ok(lines.some(l => /run done \(exit 0\): pnpm test/.test(l)));
-    assert.ok(lines.some(l => /turn done \(in=100, out=20\)/.test(l)));
-
-    const silentLines = [];
-    const silentRes = await runCodex(
-      { mode: 'execute', cwd: tmp, prompt: 'Test silent.', progress: false, onProgress: (line) => silentLines.push(line) },
-      env
-    );
-    assert.equal(silentRes.ok, true);
-    assert.deepEqual(silentLines, []);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

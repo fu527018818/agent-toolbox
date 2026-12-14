@@ -1,4 +1,4 @@
 interface:
   display_name: "Concise Plan Documents"
-  short_description: "Maintain single-owner plans and specs with bounded edits"
-  default_prompt: "Use $concise-plan-docs to maintain single-owner document authority and roles while keeping bounded edits scoped without unrelated cleanup."
+  short_description: "Maintain project plans, decisions and execution records"
+  default_prompt: "Use $concise-plan-docs to update the requested planning document and its affected active references while preserving historical records."

@@ -6,11 +6,12 @@ import { defaultConnectionFile } from './skills/claude-consult/scripts/consult.m
 
 const sources = fileURLToPath(new URL('./skills/', import.meta.url));
 const developmentSkills = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'tidy-code'];
+const codexSkills = [...developmentSkills, 'gemini-worker'];
 const codexClaudeSkills = ['claude-consult', 'claude-web'];
 const antigravitySkills = [...developmentSkills, 'codex-worker', 'dev-workflow'];
 const codexHome = process.env.CODEX_HOME || path.join(homedir(), '.codex');
 const profiles = {
-  codex: { type: 'symlink', directory: path.join(codexHome, 'skills'), skills: developmentSkills },
+  codex: { type: 'symlink', directory: path.join(codexHome, 'skills'), skills: codexSkills },
   'codex-claude': { type: 'symlink', directory: path.join(codexHome, 'skills'), skills: codexClaudeSkills },
   cursor: { type: 'symlink', directory: path.join(homedir(), '.cursor', 'skills'), skills: developmentSkills },
   claude: { type: 'symlink', directory: path.join(homedir(), '.claude', 'skills'), skills: developmentSkills },

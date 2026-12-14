@@ -1,4 +1,4 @@
 interface:
   display_name: "Tidy Code"
-  short_description: "Simplify bounded code while preserving required behavior"
-  default_prompt: "Use $tidy-code to simplify this code, remove speculative mechanisms, and verify that required behavior and natural failures remain intact."
+  short_description: "Simplify bounded code and preserve required behavior"
+  default_prompt: "Use $tidy-code to simplify the requested code within scope, check all affected callers and verify required behavior."
