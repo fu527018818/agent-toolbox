@@ -42,6 +42,7 @@ export function runStream({
     clearTimeout(grace);
     clearTimeout(idle);
     clearInterval(progress);
+    input.off('close', clientClosed);
     client.close();
     input.pause();
     process.off('SIGINT', interrupt);
@@ -52,21 +53,27 @@ export function runStream({
     finished(code);
   }
 
-  function close() {
+  function close(force = false) {
     if (closing) return;
     closing = true;
     clearTimeout(idle);
     clearInterval(progress);
     if (!child) return cleanup(failed ? 1 : 0);
     child.stdin.end();
-    if (!turn) grace = setTimeout(() => killProcessTree(child), 5000);
+    if (force || turn) killProcessTree(child);
+    else grace = setTimeout(() => killProcessTree(child), 5000);
+  }
+
+  function clientClosed() {
+    if (closing) return;
+    if (turn) fail(new Error('Client disconnected during an active turn. Inspect changes before resuming.'));
+    else close();
   }
 
   function interrupt() {
     if (closing) return;
     failed = true;
-    close();
-    if (child) killProcessTree(child);
+    close(true);
   }
 
   function fail(error) {
@@ -74,7 +81,6 @@ export function runStream({
     failed = true;
     output.write(JSON.stringify({ ok: false, outcome: 'failed', error: error.message }) + '\n');
     close();
-    if (turn) killProcessTree(child);
   }
 
   function complete(exitCode, aborted = false) {
@@ -98,7 +104,7 @@ export function runStream({
     output.write(JSON.stringify(summary) + '\n');
     if (summary.outcome !== 'completed') {
       failed = true;
-      close();
+      close(aborted);
     } else if (!closing) {
       idle = setTimeout(close, idleMs);
     }
@@ -117,7 +123,6 @@ export function runStream({
     }
     if (geminiAdapter.isModelAtCapacityText(message) && ++turn.hits[channel] >= invocation.capacityThreshold) {
       complete(null, true);
-      killProcessTree(child);
     } else if (turn.completed) {
       complete(0);
     }
@@ -141,6 +146,9 @@ export function runStream({
         try { receive(line, channel); } catch (error) { fail(error); }
       }).on('error', fail);
     }
+    // Let readline flush a final result before EOF. A destroyed pipe can skip 'end'.
+    child.stdout.once('end', close);
+    child.stdout.once('close', close);
   }
 
   function consume(result, event) {
@@ -190,13 +198,10 @@ export function runStream({
   process.once('SIGTERM', interrupt);
   output.once('error', interrupt);
   output.once('close', interrupt);
+  input.once('close', clientClosed);
   client.on('line', line => {
     try { send(line); } catch (error) { fail(error); }
-  }).on('close', () => {
-    if (closing) return;
-    if (turn) fail(new Error('Client disconnected during an active turn. Inspect changes before resuming.'));
-    else close();
-  }).on('error', fail);
+  }).on('close', clientClosed).on('error', fail);
   idle = setTimeout(close, idleMs);
   return done;
 }

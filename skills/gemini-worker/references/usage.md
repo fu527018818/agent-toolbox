@@ -1,6 +1,6 @@
 # Gemini Worker Usage
 
-`scripts/run-gemini.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. It uses only Node.js built-ins and invokes the local `agy` CLI (`AGY_BIN` overrides the executable name).
+By default, `scripts/run-gemini.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. For multiple turns in one process, see [Same-task reuse](#same-task-reuse). The wrapper uses only Node.js built-ins and invokes the local `agy` CLI (`AGY_BIN` overrides the executable name).
 
 Run `node scripts/run-gemini.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
 
@@ -45,7 +45,8 @@ Read the complete JSON response line. Inspect the work and continue **only** on 
 - Start with `analyze` or authorized `execute`; only `cwd`, `prompt`, `model`, `effort`, `keepSkills`, `denyRules` and `progress` may accompany the mode. Same sandbox and MCP/recursion restrictions as default. An `execute` stream stays writable; every continuation must explicitly pass `readOnly:false`. Follow-ups accept only the four fields shown above. Do not pipeline requests.
 - One process holds one worker slot and one conversation. Keep the same directory, identity, permissions and scope. Close stdin after the final response. Idle streams close after 120 seconds **between** turns, not during work. For independent review, changed permissions, dry runs or other settings, use the normal CLI. Stop the old stream first.
 - Each turn reports `durationMs`, `firstEventMs` (first AGY event, not first token) and `toolCalls`. A live turn has no process exit code; check the process exit separately. With `progress:true`, stderr reports activity every 60 seconds during work.
-- Any non-completed outcome or invalid request ends reuse. Keep both pipes open until the last reply: EOF on stdin during a turn cancels the worker. An interruption may leave partial edits. Confirm shutdown and inspect changes before deciding whether to issue a new single-shot request. No automatic retries. Do not resume the same conversation concurrently elsewhere.
+- Any non-completed outcome or invalid request ends reuse. Keep both client pipes open until the last reply. Losing either pipe during a turn cancels the worker. If AGY's output closes, the wrapper drains the final reply if present and stops accepting requests. A turn without a final result cannot succeed.
+- An interruption may leave partial edits. Confirm shutdown and inspect changes before deciding whether to issue a new single-shot request. No automatic retries. Do not resume the same conversation concurrently elsewhere.
 
 ## Isolation defaults
 

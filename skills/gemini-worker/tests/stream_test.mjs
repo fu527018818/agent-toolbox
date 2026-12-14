@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import { after, test } from 'node:test';
 
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-stream-'));
@@ -141,6 +142,16 @@ test('stream progress uses the same 60-second interval as single requests', asyn
   assert.deepEqual(intervals, [60000, 60000]);
 });
 
+function assertSlotsFree() {
+  const first = acquireSlot('gemini');
+  try {
+    const second = acquireSlot('gemini');
+    second();
+  } finally {
+    first();
+  }
+}
+
 test('idle limit is between turns only and releases the concurrency slot', async () => {
   const stream = setup(25);
   stream.send(initial);
@@ -149,10 +160,7 @@ test('idle limit is between turns only and releases the concurrency slot', async
   stream.emit(result('done'));
   assert.equal(await stream.done, 0);
   assert.equal(stream.child.stdin.writableEnded, true);
-  const first = acquireSlot('gemini');
-  const second = acquireSlot('gemini');
-  first();
-  second();
+  assertSlotsFree();
 });
 
 test('losing either client pipe during a turn stops the child and never retries', async () => {
@@ -166,6 +174,49 @@ test('losing either client pipe during a turn stops the child and never retries'
     assert.equal(stream.requests.length, 1);
     assert.equal(stream.results.some(item => item.ok), false);
   }
+});
+
+test('destroying client input without EOF cancels an active write and ignores late success', async () => {
+  const stream = setup();
+  stream.send({ ...initial, mode: 'execute' });
+  stream.input.destroy();
+  await setImmediate();
+  stream.emit(result('late success'));
+  stream.output.destroy();
+  assert.equal(await stream.done, 1);
+  assert.deepEqual(stream.results.map(item => item.outcome), ['failed']);
+  assert.equal(stream.child.stdin.writableEnded, true);
+  assert.equal(sessionReadOnly('gemini', fixture, resume.sessionId), true);
+  assertSlotsFree();
+});
+
+for (const event of ['end', 'destroy']) {
+  test('AGY stdout ' + event + ' during a turn stops the child without waiting for process exit', async () => {
+    const stream = setup();
+    stream.send(initial);
+    stream.child.stdout[event]();
+    await setImmediate();
+    const stopped = stream.child.stdin.writableEnded;
+    stream.input.end();
+    assert.equal(await stream.done, 1);
+    assert.equal(stopped, true);
+    assert.equal(stream.results.length, 1);
+    assert.equal(stream.results[0].ok, false);
+    assert.equal(stream.requests.length, 1);
+    assertSlotsFree();
+  });
+}
+
+test('stdout EOF drains a final unterminated result and prevents another turn', async () => {
+  const stream = setup();
+  stream.send(initial);
+  stream.child.stdout.end(JSON.stringify(result('first')));
+  await setImmediate();
+  stream.send(resume);
+  stream.input.end();
+  assert.equal(await stream.done, 0);
+  assert.equal(stream.requests.length, 1);
+  assert.deepEqual(stream.results.map(item => item.lastMessage), ['first']);
 });
 
 test('a follow-up must have its own conversation evidence, not just a requested ID', async () => {
