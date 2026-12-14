@@ -28,6 +28,25 @@ Run `node scripts/run-gemini.mjs --protocol` from this skill for common access, 
 | `progress` | boolean | `false` | Emit activity summaries to stderr every minute. |
 | `dryRun` | boolean | `false` | Return the resolved command, args, and session settings without spawning `agy`. |
 
+## Same-task reuse
+
+For short follow-ups on the **same authorized task**, start `node scripts/run-gemini.mjs --stream` and keep its stdin open. This is an opt-in, single-client process, not a shared daemon. Write one UTF-8 JSON line at a time. First send e.g.:
+
+```json
+{"mode":"analyze","cwd":"D:/code/my-app","prompt":"Find the failing check.","progress":true}
+```
+
+Read the complete JSON response line. Inspect the work and continue **only** on `outcome: "completed"`. Substitute the returned ID and match the boolean `readOnly` exactly:
+
+```json
+{"mode":"resume","sessionId":"ID-FROM-RESPONSE","readOnly":true,"prompt":"Explain the edge case without edits."}
+```
+
+- Start with `analyze` or authorized `execute`; only `cwd`, `prompt`, `model`, `effort`, `keepSkills`, `denyRules` and `progress` may accompany the mode. Same sandbox and MCP/recursion restrictions as default. An `execute` stream stays writable; every continuation must explicitly pass `readOnly:false`. Follow-ups accept only the four fields shown above. Do not pipeline requests.
+- One process holds one worker slot and one conversation. Keep the same directory, identity, permissions and scope. Close stdin after the final response. Idle streams close after 120 seconds **between** turns, not during work. For independent review, changed permissions, dry runs or other settings, use the normal CLI. Stop the old stream first.
+- Each turn reports `durationMs`, `firstEventMs` (first AGY event, not first token) and `toolCalls`. A live turn has no process exit code; check the process exit separately. With `progress:true`, stderr reports activity every 60 seconds during work.
+- Any non-completed outcome or invalid request ends reuse. Keep both pipes open until the last reply: EOF on stdin during a turn cancels the worker. An interruption may leave partial edits. Confirm shutdown and inspect changes before deciding whether to issue a new single-shot request. No automatic retries. Do not resume the same conversation concurrently elsewhere.
+
 ## Isolation defaults
 
 Every invocation passes a per-session `--settings` JSON object (never saved to `~/.gemini/antigravity-cli/settings.json`) plus headless flags:

@@ -9,4 +9,11 @@ export async function runGemini(options, env, dependencies) {
   return runWorker(geminiAdapter, options, env, dependencies);
 }
 
-if (isMainEntry(import.meta.url)) await main(runGemini);
+if (isMainEntry(import.meta.url)) {
+  if (process.argv[2] === '--stream') {
+    const { runStream } = await import('./stream.mjs');
+    process.exitCode = await runStream();
+  } else {
+    await main(runGemini);
+  }
+}

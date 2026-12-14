@@ -121,7 +121,7 @@ node server/deploy.mjs
 node --test tests/install_test.mjs
 
 # PreToolUse 技能硬门禁钩子、codex-worker 与 gemini-worker 单元测试
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/stream_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs

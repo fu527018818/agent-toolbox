@@ -19,6 +19,7 @@ Before the first delegation, read the [shared protocol](../../shared/worker/prot
 Resolve `scripts/run-gemini.mjs` from this skill. Send one UTF-8 JSON request via stdin and inspect the single JSON summary on stdout. See [usage](references/usage.md) for fields and examples. Use `dryRun: true` to preview.
 
 - The wrapper uses `agy` with stream JSON, the configured model and no print timeout. Continue with the returned conversation ID.
+- For consecutive turns on one task with identical access, prefer [`--stream`](references/usage.md#same-task-reuse) if you can keep stdin open and inspect each reply. Otherwise use the normal single request. Never reuse across workspaces, permission changes or independent reviews. Close promptly; never automatically replay a failed turn.
 - For isolated edits, prepare a worktree and pass it as `cwd`. Review supplies an explicit diff target in the prompt.
 - Default settings restrict workspace access, deny recursive calls and MCP, and suppress notifications and slash commands. Inspect `deniedActions` before accepting work. `keepSkills: false` is a prompt instruction here.
 

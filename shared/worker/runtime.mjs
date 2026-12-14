@@ -2,8 +2,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { acquireSlot, rememberSession } from './state.mjs';
 import { createTranscript, summarize } from './result.mjs';
 
-function killProcessTree(child) {
-  if (!child || child.pid == null) return;
+export function killProcessTree(child) {
+  if (!child || child.pid == null || child.exitCode != null || child.signalCode != null) return;
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
       windowsHide: true,
