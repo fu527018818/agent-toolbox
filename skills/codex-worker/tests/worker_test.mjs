@@ -6,21 +6,20 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DIRECT_MODEL,
-  RELAY_MODELS,
   WORKER_PREAMBLE,
   buildCodexInvocation,
   buildWindowsDeveloperGuidance,
-  discoverActiveProvider,
   discoverConfigSuppressions,
+  discoverDefaultEffort,
+  discoverDefaultModel,
   formatProgressEvent,
-  normalizeEffortForModel,
   parseJsonlOutput,
+  parseWindowsProxyServer,
   readExistingDeveloperInstructions,
   resolveCodexBin,
-  resolveModel,
   runCodex,
-  withRipgrepOnPath
+  withRipgrepOnPath,
+  withWindowsSystemProxy
 } from '../scripts/run-codex.mjs';
 
 test('discoverConfigSuppressions finds plugins and mcp servers without touching config.toml', async () => {
@@ -81,6 +80,8 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
   const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
   try {
     await fs.writeFile(path.join(tmp, 'config.toml'), [
+      'model = "gpt-6-luna"',
+      'model_reasoning_effort = "medium"',
       'developer_instructions = \'\'\'',
       'Host shell rule.',
       '\'\'\'',
@@ -95,14 +96,14 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
     };
 
     const analyze = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.' }, env);
-    assert.equal(analyze.model, 'gpt-6.2-astra');
-    assert.equal(analyze.effort, 'ultra');
-    assert.equal(analyze.serviceTier, 'priority');
+    assert.equal(analyze.model, 'gpt-6-luna');
+    assert.equal(analyze.effort, 'medium');
+    assert.equal(analyze.serviceTier, null);
     assert.equal(analyze.persist, false);
     assert.equal(analyze.capacityThreshold, 2);
-    assert.equal(analyze.args[analyze.args.indexOf('-m') + 1], 'gpt-6.2-astra');
-    assert.ok(analyze.args.includes('model_reasoning_effort="ultra"'));
-    assert.ok(analyze.args.includes('service_tier="priority"'));
+    assert.equal(analyze.args.includes('-m'), false);
+    assert.equal(analyze.args.some(arg => arg.startsWith('model_reasoning_effort=')), false);
+    assert.equal(analyze.args.some(arg => arg.startsWith('service_tier=')), false);
     assert.ok(analyze.args.includes('-s'));
     assert.equal(analyze.args[analyze.args.indexOf('-s') + 1], 'read-only');
     assert.ok(analyze.args.includes('--ephemeral'));
@@ -128,9 +129,9 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       persist: true,
       worktree: true
     }, env);
-    assert.equal(execute.model, 'gpt-6.2-astra');
-    assert.equal(execute.effort, 'ultra');
-    assert.equal(execute.serviceTier, 'priority');
+    assert.equal(execute.model, 'gpt-6-luna');
+    assert.equal(execute.effort, 'medium');
+    assert.equal(execute.serviceTier, null);
     assert.equal(execute.args[execute.args.indexOf('-s') + 1], 'workspace-write');
     assert.equal(execute.args.includes('--ephemeral'), false);
     assert.ok(execute.args.includes('--worktree'));
@@ -143,9 +144,9 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       cwd: tmp,
       review: { base: 'main' }
     }, env);
-    assert.equal(review.model, 'gpt-6.2-astra');
-    assert.equal(review.effort, 'ultra');
-    assert.equal(review.serviceTier, 'priority');
+    assert.equal(review.model, 'gpt-6-luna');
+    assert.equal(review.effort, 'medium');
+    assert.equal(review.serviceTier, null);
     assert.equal(review.args[0], 'exec');
     assert.equal(review.args[1], 'review');
     assert.equal(review.args.includes('-s'), false);
@@ -181,9 +182,9 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       sessionId: '01a21612-ed2f-77d2-8725-38e2527d097d',
       prompt: 'Run tests.'
     }, env);
-    assert.equal(resume.model, 'gpt-6.2-astra');
-    assert.equal(resume.effort, 'ultra');
-    assert.equal(resume.serviceTier, 'priority');
+    assert.equal(resume.model, 'gpt-6-luna');
+    assert.equal(resume.effort, 'medium');
+    assert.equal(resume.serviceTier, null);
     assert.equal(resume.args[0], 'exec');
     assert.equal(resume.args[1], 'resume');
     assert.equal(resume.args.includes('-s'), false);
@@ -201,14 +202,14 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       prompt: 'Override defaults.',
       model: 'gpt-6.2-sol',
       effort: 'max',
-      serviceTier: null
+      serviceTier: 'priority'
     }, env);
     assert.equal(custom.model, 'gpt-6.2-sol');
     assert.equal(custom.effort, 'max');
-    assert.equal(custom.serviceTier, null);
+    assert.equal(custom.serviceTier, 'priority');
     assert.equal(custom.args[custom.args.indexOf('-m') + 1], 'gpt-6.2-sol');
     assert.ok(custom.args.includes('model_reasoning_effort="max"'));
-    assert.equal(custom.args.some(arg => arg.startsWith('service_tier=')), false);
+    assert.ok(custom.args.includes('service_tier="priority"'));
 
     const noSkills = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Mechanical sweep.', keepSkills: false }, env);
     assert.ok(noSkills.args.includes('--enable'));
@@ -326,58 +327,14 @@ test('resolveCodexBin respects CODEX_BIN and falls back to latest Windows Codex 
   }
 });
 
-test('relay vs direct provider detection and model alias switching', async () => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-relay-'));
-  const env = { ...process.env, CODEX_HOME: tmp };
+test('discoverDefaultModel and discoverDefaultEffort read top-level config.toml values and ignore sections', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-model-'));
   try {
-    // Direct (default when model_provider is omitted or "openai")
-    await fs.writeFile(path.join(tmp, 'config.toml'), 'model_provider = "openai"\n');
-    assert.equal(discoverActiveProvider(tmp), 'openai');
-    const direct = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping' }, env);
-    assert.equal(direct.isRelay, false);
-    assert.equal(direct.model, DIRECT_MODEL);
-    assert.deepEqual(direct.availableModels, ['gpt-6.2-astra']);
-
-    // Relay (e.g. Cockpit Tools codex_local_access)
-    await fs.writeFile(path.join(tmp, 'config.toml'), 'model_provider = "codex_local_access"\n[model_providers.codex_local_access]\nbase_url = "http://localhost:61657/v1"\n');
-    assert.equal(discoverActiveProvider(tmp), 'codex_local_access');
-    const relayDefault = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping' }, env);
-    assert.equal(relayDefault.isRelay, true);
-    assert.equal(relayDefault.model, 'deepseek-v4.1-flash-1017');
-    assert.equal(relayDefault.effort, 'max');
-    assert.equal(relayDefault.requestedEffort, 'ultra');
-    assert.equal(relayDefault.effortAdjusted, true);
-    assert.ok(relayDefault.args.includes('model_reasoning_effort="max"'));
-    assert.equal(relayDefault.serviceTier, null);
-    assert.equal(relayDefault.args.some(arg => arg.startsWith('service_tier=')), false);
-    assert.deepEqual(relayDefault.availableModels, RELAY_MODELS);
-
-    const relayDeepSeekExplicitTier = buildCodexInvocation({
-      mode: 'analyze',
-      cwd: tmp,
-      prompt: 'Ping',
-      model: 'deepseek',
-      effort: 'medium',
-      serviceTier: 'ultrafast'
-    }, env);
-    assert.equal(relayDeepSeekExplicitTier.effort, 'high');
-    assert.equal(relayDeepSeekExplicitTier.serviceTier, null);
-    assert.equal(relayDeepSeekExplicitTier.args.some(arg => arg.startsWith('service_tier=')), false);
-
-    const relay61 = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Ping', model: '6.1' }, env);
-    assert.equal(relay61.model, 'gpt-6.1-sol');
-    assert.equal(relay61.effort, 'ultra');
-    assert.equal(relay61.effortAdjusted, false);
-    assert.equal(relay61.serviceTier, null);
-    assert.equal(relay61.args[relay61.args.indexOf('-m') + 1], 'gpt-6.1-sol');
-    assert.equal(relay61.args.some(arg => arg.startsWith('service_tier=')), false);
-
-    assert.equal(resolveModel('deepseek', true), 'deepseek-v4.1-flash-1017');
-    assert.equal(resolveModel('sol', true), 'gpt-6.1-sol');
-    assert.equal(normalizeEffortForModel('gpt-6.2-astra', 'ultra'), 'ultra');
-    assert.equal(normalizeEffortForModel('deepseek-v4.1-flash-1017', 'ultra'), 'max');
-    assert.equal(normalizeEffortForModel('deepseek-v4.1-flash-1017', 'medium'), 'high');
-    assert.equal(normalizeEffortForModel('deepseek-v4.1-flash-1017', 'low'), 'low');
+    assert.equal(discoverDefaultModel(tmp), null);
+    assert.equal(discoverDefaultEffort(tmp), null);
+    await fs.writeFile(path.join(tmp, 'config.toml'), 'model = "gpt-6-luna"\nmodel_reasoning_effort = "low"\n[desktop]\nmodel = "ignored"\nmodel_reasoning_effort = "max"\n');
+    assert.equal(discoverDefaultModel(tmp), 'gpt-6-luna');
+    assert.equal(discoverDefaultEffort(tmp), 'low');
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -501,4 +458,44 @@ test('buildCodexInvocation injects Windows guidance only into developer_instruct
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+
+test('withWindowsSystemProxy dynamically overrides injected process proxy env vars without mutating input', () => {
+  assert.deepEqual(parseWindowsProxyServer('127.0.0.1:7897'), {
+    http: 'http://127.0.0.1:7897',
+    https: 'http://127.0.0.1:7897'
+  });
+  assert.deepEqual(parseWindowsProxyServer('http=127.0.0.1:7890;https=127.0.0.1:7891'), {
+    http: 'http://127.0.0.1:7890',
+    https: 'http://127.0.0.1:7891'
+  });
+
+  const inputEnv = {
+    https_proxy: 'http://127.0.0.1:44015',
+    http_proxy: 'socks5h://127.0.0.1:44015',
+    all_proxy: 'socks5h://127.0.0.1:44015',
+    no_proxy: '127.0.0.1,localhost'
+  };
+  const { env: nextEnv, proxy } = withWindowsSystemProxy(inputEnv, {
+    platform: 'win32',
+    systemProxy: { http: 'http://127.0.0.1:7897', https: 'http://127.0.0.1:7897' }
+  });
+  assert.equal(proxy, 'http://127.0.0.1:7897');
+  assert.equal(nextEnv.HTTPS_PROXY, 'http://127.0.0.1:7897');
+  assert.equal(nextEnv.HTTP_PROXY, 'http://127.0.0.1:7897');
+  assert.equal(nextEnv.https_proxy, 'http://127.0.0.1:7897');
+  assert.equal(nextEnv.http_proxy, 'http://127.0.0.1:7897');
+  assert.equal(nextEnv.all_proxy, undefined);
+  assert.equal(nextEnv.ALL_PROXY, undefined);
+  assert.equal(nextEnv.no_proxy, '127.0.0.1,localhost');
+  assert.equal(inputEnv.all_proxy, 'socks5h://127.0.0.1:44015');
+
+  const disabled = withWindowsSystemProxy(inputEnv, {
+    enabled: false,
+    platform: 'win32',
+    systemProxy: { http: 'http://127.0.0.1:7897', https: 'http://127.0.0.1:7897' }
+  });
+  assert.equal(disabled.env, inputEnv);
+  assert.equal(disabled.proxy, null);
 });

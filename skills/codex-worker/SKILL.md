@@ -41,19 +41,12 @@ Pair Gemini (lead / user communicator / final judge) with local Codex CLI (prima
 
 ## Modes & model selection
 
-All modes default to the model's highest reasoning effort (`ultra` for GPT-6.x; automatically normalized to `max` for `deepseek*` models, which support `low`/`high`/`max`). Model and speed tier adapt to the active `model_provider` in `$CODEX_HOME/config.toml`:
+All modes inherit the active default model and `model_reasoning_effort` from `$CODEX_HOME/config.toml` (neither `-m` nor `model_reasoning_effort` is forced unless explicitly passed), and omit `service_tier` (follows `config.toml` default tier without forcing `priority`; pass `"serviceTier": "priority"` only if explicitly requested). Pass `"model"` or `"effort"` to override for any call. Choose the mode that fits the task:
 
-- **Direct (`provider === "openai"`)**: defaults to `gpt-6.2-astra` with `service_tier="priority"` (Fast / 2x speed) and `effort="ultra"`.
-- **Relay (`provider !== "openai"`, e.g. `codex_local_access`)**: omits `service_tier` by default (to avoid relay priority-queue hangs; never modifies host `config.toml`) and supports 2 selectable models:
-  1. `deepseek-v4.1-flash-1017` (default; alias: `deepseek`; normalizes `ultra` -> `max` and ignores unsupported `serviceTier`)
-  2. `gpt-6.1-sol` (secondary; aliases: `6.1`, `sol`)
-
-Pass `"model"` (full name or alias) to switch immediately for any call. Choose the mode that fits the task:
-
-- **`analyze` (read-only)**: `-s read-only`, `--ephemeral` by default, default effort `ultra`. Use for codebase exploration, root-cause diagnosis, impact tracing, or gathering concrete `path:line` evidence. Makes no file edits.
-- **`execute` (primary implementation & self-check)**: `-s workspace-write`, `--ephemeral` by default (set `persist: true` when expecting multi-turn negotiation), default effort `ultra`. Use when the task authorizes file edits, refactors, or test runs. Always specify goals, scope/boundaries, key decisions, and verification expectations. Add `worktree: true` when isolating risky or parallel edits from the main working tree.
-- **`resume` (multi-turn negotiation & continuation)**: continue a previously persisted worker run (`persist: true`) using its exact `sessionId`, default effort `ultra`. Ideal for clarifying details, answering Codex's escalations, or steering follow-up fixes without losing context. Never use `--last`, because `CODEX_HOME` is shared with Codex Desktop.
-- **`review` (independent read-only diff review)**: `codex exec review` (`--uncommitted`, `--base <branch>`, or `--commit <sha>`), `--ephemeral`, default effort `ultra`. Use as a clean-context cross-check for medium/high-risk changes to catch same-session self-check blind spots.
+- **`analyze` (read-only)**: `-s read-only`, `--ephemeral` by default. Use for codebase exploration, root-cause diagnosis, impact tracing, or gathering concrete `path:line` evidence. Makes no file edits.
+- **`execute` (primary implementation & self-check)**: `-s workspace-write`, `--ephemeral` by default (set `persist: true` when expecting multi-turn negotiation). Use when the task authorizes file edits, refactors, or test runs. Always specify goals, scope/boundaries, key decisions, and verification expectations. Add `worktree: true` when isolating risky or parallel edits from the main working tree.
+- **`resume` (multi-turn negotiation & continuation)**: continue a previously persisted worker run (`persist: true`) using its exact `sessionId`. Ideal for clarifying details, answering Codex's escalations, or steering follow-up fixes without losing context. Never use `--last`, because `CODEX_HOME` is shared with Codex Desktop.
+- **`review` (independent read-only diff review)**: `codex exec review` (`--uncommitted`, `--base <branch>`, or `--commit <sha>`), `--ephemeral`. Use as a clean-context cross-check for medium/high-risk changes to catch same-session self-check blind spots.
 
 Never pass `--dangerously-bypass-approvals-and-sandbox` unless the user explicitly asks for it and accepts the risk.
 
@@ -72,7 +65,7 @@ Read [references/usage.md](references/usage.md) for full options and examples. A
 '@ | node "D:/project/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
 
-Resolve `scripts/run-codex.mjs` relative to this skill's directory. On Windows, the wrapper automatically appends `rg.exe` (such as Codex Desktop's bundled `app/resources/rg.exe` or `CODEX_WORKER_RG`) to the child process `PATH` when `rg` is missing from `PATH`, and injects compact Windows shell/search guidance into `developer_instructions` (no need to repeat shell rules in task briefs). Live milestone progress is emitted to `stderr` while `stdout` stays pure JSON; for background runs, redirect `stderr` to a temp progress file (`2> "$env:TEMP\codex-worker-progress.log"`) when you want to tail progress without mixing it into `stdout`. The wrapper waits until Codex finishes naturally with no kill timeout, then prints a single compact JSON summary (`ok`, `mode`, `model`, `effort`, `serviceTier`, `exitCode`, `sessionId`, `durationMs`, `lastMessage`, `usage`, `errors`). Never wrap `run-codex.mjs` in an artificial short kill timeout (such as 240s or 300s), and never downgrade default effort below the model's highest supported tier (`ultra` for GPT-6.x, `max` for `deepseek`) merely because a run takes several minutes—let it run to completion and judge by `ok` and `exitCode`.
+Resolve `scripts/run-codex.mjs` relative to this skill's directory. On Windows, the wrapper automatically appends `rg.exe` (such as Codex Desktop's bundled `app/resources/rg.exe` or `CODEX_WORKER_RG`) to the child process `PATH` when `rg` is missing from `PATH`, and injects compact Windows shell/search guidance into `developer_instructions` (no need to repeat shell rules in task briefs). Live milestone progress is emitted to `stderr` while `stdout` stays pure JSON; for background runs, redirect `stderr` to a temp progress file (`2> "$env:TEMP\codex-worker-progress.log"`) when you want to tail progress without mixing it into `stdout`. The wrapper waits until Codex finishes naturally with no kill timeout, then prints a single compact JSON summary (`ok`, `mode`, `model`, `effort`, `serviceTier`, `exitCode`, `sessionId`, `durationMs`, `lastMessage`, `usage`, `errors`). Never wrap `run-codex.mjs` in an artificial short kill timeout (such as 240s or 300s), and never downgrade effort merely because a run takes several minutes—let it run to completion and judge by `ok` and `exitCode`.
 
 ## Briefing and negotiation contract
 

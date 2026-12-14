@@ -6,24 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MODES = new Set(['analyze', 'execute', 'review', 'resume']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']);
-const DEFAULT_EFFORT = { analyze: 'ultra', review: 'ultra', execute: 'ultra', resume: 'ultra' };
-export const DIRECT_MODEL = 'gpt-6.2-astra';
-export const RELAY_MODELS = ['deepseek-v4.1-flash-1017', 'gpt-6.1-sol'];
-const MODEL_ALIASES = {
-  deepseek: 'deepseek-v4.1-flash-1017',
-  '6.1': 'gpt-6.1-sol',
-  sol: 'gpt-6.1-sol'
-};
-const DEFAULT_SERVICE_TIER = 'priority';
-const DEEPSEEK_EFFORT_MAP = {
-  low: 'low',
-  medium: 'high',
-  high: 'high',
-  xhigh: 'max',
-  ultra: 'max',
-  persistent: 'max',
-  max: 'max'
-};
+const DEFAULT_SERVICE_TIER = null;
 const DEFAULT_CAPACITY_THRESHOLD = 2;
 const MODEL_CAPACITY_RE = /selected model is at capacity\b/i;
 const BLOCKED_RECURSIVE_SKILLS = ['codex-worker', 'claude-consult', 'claude-web'];
@@ -61,35 +44,36 @@ export function buildWindowsDeveloperGuidance() {
   ].join('\n');
 }
 
-export function normalizeEffortForModel(model, requestedEffort) {
-  if (/^deepseek/i.test(String(model ?? ''))) {
-    return DEEPSEEK_EFFORT_MAP[requestedEffort] || 'max';
-  }
-  return requestedEffort;
-}
-
 export function resolveCodexHome(env = process.env) {
   return env.CODEX_HOME || path.join(os.homedir(), '.codex');
 }
 
-export function discoverActiveProvider(codexHome) {
+export function discoverDefaultModel(codexHome) {
   const configPath = path.join(codexHome, 'config.toml');
-  if (!fs.existsSync(configPath)) return 'openai';
+  if (!fs.existsSync(configPath)) return null;
   const raw = fs.readFileSync(configPath, 'utf8');
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     if (trimmed.startsWith('[')) break;
-    const match = trimmed.match(/^model_provider\s*=\s*["']([^"']+)["']/);
-    if (match) return match[1].trim() || 'openai';
+    const match = trimmed.match(/^model\s*=\s*["']([^"']+)["']/);
+    if (match) return match[1].trim() || null;
   }
-  return 'openai';
+  return null;
 }
 
-export function resolveModel(requestedModel, isRelay = false) {
-  const raw = String(requestedModel ?? '').trim();
-  if (!raw) return isRelay ? RELAY_MODELS[0] : DIRECT_MODEL;
-  return MODEL_ALIASES[raw.toLowerCase()] || raw;
+export function discoverDefaultEffort(codexHome) {
+  const configPath = path.join(codexHome, 'config.toml');
+  if (!fs.existsSync(configPath)) return null;
+  const raw = fs.readFileSync(configPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) break;
+    const match = trimmed.match(/^model_reasoning_effort\s*=\s*["']([^"']+)["']/);
+    if (match) return match[1].trim() || null;
+  }
+  return null;
 }
 
 function findWindowsDesktopCodex(windowsAppsDir, { queryAppx = true, env = process.env } = {}) {
@@ -155,6 +139,78 @@ function resolveCandidateRgDir(candidatePath) {
     return null;
   }
   return null;
+}
+
+export function parseWindowsProxyServer(rawServer) {
+  const value = String(rawServer ?? '').trim();
+  if (!value) return null;
+  const ensureUrl = (entry) => {
+    const trimmed = String(entry ?? '').trim();
+    if (!trimmed) return null;
+    return /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  };
+  if (value.includes('=')) {
+    const map = {};
+    for (const part of value.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      const proto = part.slice(0, idx).trim().toLowerCase();
+      const addr = part.slice(idx + 1).trim();
+      if (proto && addr) map[proto] = addr;
+    }
+    const http = ensureUrl(map.http || map.https || map.socks);
+    const https = ensureUrl(map.https || map.http || map.socks);
+    return http || https ? { http: http || https, https: https || http } : null;
+  }
+  const url = ensureUrl(value);
+  return url ? { http: url, https: url } : null;
+}
+
+export function discoverWindowsSystemProxy({ platform = process.platform, env = process.env } = {}) {
+  if (platform !== 'win32') return null;
+  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+  const enableProbe = spawnSync('reg.exe', ['query', key, '/v', 'ProxyEnable'], {
+    env,
+    windowsHide: true,
+    encoding: 'utf8'
+  });
+  if (enableProbe.status !== 0 || !enableProbe.stdout) return null;
+  const enableMatch = enableProbe.stdout.match(/ProxyEnable\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i);
+  if (!enableMatch || Number(enableMatch[1]) !== 1) return null;
+
+  const serverProbe = spawnSync('reg.exe', ['query', key, '/v', 'ProxyServer'], {
+    env,
+    windowsHide: true,
+    encoding: 'utf8'
+  });
+  if (serverProbe.status !== 0 || !serverProbe.stdout) return null;
+  const serverMatch = serverProbe.stdout.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+  if (!serverMatch) return null;
+  return parseWindowsProxyServer(serverMatch[1]);
+}
+
+export function withWindowsSystemProxy(env = process.env, {
+  enabled = true,
+  platform = process.platform,
+  systemProxy = undefined
+} = {}) {
+  if (!enabled || platform !== 'win32') return { env, proxy: null };
+  const proxy = systemProxy !== undefined ? systemProxy : discoverWindowsSystemProxy({ platform, env });
+  if (!proxy || (!proxy.http && !proxy.https)) return { env, proxy: null };
+
+  const nextEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    const lower = k.toLowerCase();
+    if (lower === 'http_proxy' || lower === 'https_proxy' || lower === 'all_proxy') continue;
+    nextEnv[k] = v;
+  }
+  const httpProxy = proxy.http || proxy.https;
+  const httpsProxy = proxy.https || proxy.http;
+  nextEnv.HTTP_PROXY = httpProxy;
+  nextEnv.HTTPS_PROXY = httpsProxy;
+  nextEnv.http_proxy = httpProxy;
+  nextEnv.https_proxy = httpsProxy;
+  return { env: nextEnv, proxy: httpsProxy };
 }
 
 export function withRipgrepOnPath(env = process.env, codexBin = null, {
@@ -296,26 +352,20 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   }
 
   const cwd = path.resolve(options.cwd || process.cwd());
-  const requestedEffort = options.effort || DEFAULT_EFFORT[mode];
-  if (!EFFORTS.has(requestedEffort)) {
-    throw new Error(`Invalid effort "${requestedEffort}". Expected one of: ${[...EFFORTS].join(', ')}.`);
+  const explicitEffort = typeof options.effort === 'string' && options.effort.trim() ? options.effort.trim() : null;
+  if (explicitEffort && !EFFORTS.has(explicitEffort)) {
+    throw new Error(`Invalid effort "${explicitEffort}". Expected one of: ${[...EFFORTS].join(', ')}.`);
   }
   const persist = mode === 'resume' ? true : Boolean(options.persist);
   const keepSkills = options.keepSkills !== false;
   const rawPrompt = Boolean(options.rawPrompt);
   const codexHome = resolveCodexHome(env);
-  const provider = discoverActiveProvider(codexHome);
-  const isRelay = provider !== 'openai';
-  const model = resolveModel(options.model, isRelay);
-  const effort = normalizeEffortForModel(model, requestedEffort);
-  const effortAdjusted = effort !== requestedEffort;
-  const availableModels = isRelay ? [...RELAY_MODELS] : [DIRECT_MODEL];
-  const isDeepSeek = /^deepseek/i.test(model);
-  const defaultServiceTier = isRelay || isDeepSeek ? null : DEFAULT_SERVICE_TIER;
-  const rawServiceTier = options.serviceTier === undefined
-    ? defaultServiceTier
+  const explicitModel = typeof options.model === 'string' && options.model.trim() ? options.model.trim() : null;
+  const model = explicitModel || discoverDefaultModel(codexHome);
+  const effort = explicitEffort || discoverDefaultEffort(codexHome);
+  const serviceTier = options.serviceTier === undefined
+    ? DEFAULT_SERVICE_TIER
     : (options.serviceTier === null ? null : String(options.serviceTier));
-  const serviceTier = isDeepSeek ? null : rawServiceTier;
   const platform = options.platform || process.platform;
   const existingDeveloperInstructions = readExistingDeveloperInstructions(codexHome);
   const reviewPromptText = mode === 'review' ? String(options.prompt ?? '').trim() : '';
@@ -357,7 +407,9 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args.push('-c', 'suppress_unstable_features_warning=true');
   }
   args.push('-c', 'notify=[]');
-  args.push('-c', `model_reasoning_effort="${effort}"`);
+  if (explicitEffort) {
+    args.push('-c', `model_reasoning_effort="${explicitEffort}"`);
+  }
   if (serviceTier) {
     args.push('-c', `service_tier="${serviceTier}"`);
   }
@@ -372,7 +424,9 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args.push('-c', expr);
   }
 
-  args.push('-m', model);
+  if (explicitModel) {
+    args.push('-m', explicitModel);
+  }
 
   if (mode === 'analyze' || mode === 'execute') {
     const sandbox = mode === 'analyze' ? 'read-only' : 'workspace-write';
@@ -424,13 +478,8 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args,
     cwd,
     mode,
-    provider,
-    isRelay,
     model,
-    availableModels,
     effort,
-    requestedEffort,
-    effortAdjusted,
     serviceTier,
     persist,
     progress: options.progress !== false,
@@ -600,19 +649,19 @@ function killProcessTree(child) {
 
 export async function runCodex(options = {}, env = process.env) {
   const invocation = buildCodexInvocation(options, env);
-  const workerEnv = withRipgrepOnPath(env, invocation.command);
+  const { env: proxyEnv, proxy } = withWindowsSystemProxy(env, {
+    enabled: options.useSystemProxy !== false
+  });
+  const workerEnv = withRipgrepOnPath(proxyEnv, invocation.command);
   if (options.dryRun) {
     return {
       ok: true,
       dryRun: true,
       mode: invocation.mode,
-      provider: invocation.provider,
-      isRelay: invocation.isRelay,
       model: invocation.model,
-      availableModels: invocation.availableModels,
       effort: invocation.effort,
-      ...(invocation.effortAdjusted ? { requestedEffort: invocation.requestedEffort } : {}),
       serviceTier: invocation.serviceTier,
+      ...(proxy ? { proxy } : {}),
       persisted: invocation.persist,
       cwd: invocation.cwd,
       command: invocation.command,
@@ -630,7 +679,7 @@ export async function runCodex(options = {}, env = process.env) {
       process.stderr.write(`${line}\n`);
     }
   };
-  emitProgress(`[00:00] codex ${invocation.mode} | model=${invocation.model} effort=${invocation.effort} cwd=${path.basename(invocation.cwd)}`);
+  emitProgress(`[00:00] codex ${invocation.mode} | model=${invocation.model || 'default'} effort=${invocation.effort || 'default'} cwd=${path.basename(invocation.cwd)}`);
 
   return new Promise((resolve) => {
     const child = spawn(invocation.command, invocation.args, {
@@ -715,12 +764,10 @@ export async function runCodex(options = {}, env = process.env) {
       resolve({
         ok: !capacityAborted && !spawnError && exitCode === 0,
         mode: invocation.mode,
-        provider: invocation.provider,
-        isRelay: invocation.isRelay,
         model: invocation.model,
         effort: invocation.effort,
-        ...(invocation.effortAdjusted ? { requestedEffort: invocation.requestedEffort } : {}),
         serviceTier: invocation.serviceTier,
+        ...(proxy ? { proxy } : {}),
         exitCode: exitCode ?? 1,
         ...(capacityAborted ? { abortedReason: 'model_at_capacity' } : {}),
         ...(capacityErrorCount > 0 ? { capacityErrorCount } : {}),

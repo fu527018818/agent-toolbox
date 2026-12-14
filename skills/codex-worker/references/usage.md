@@ -9,9 +9,9 @@
 | `mode` | `"analyze" \| "execute" \| "review" \| "resume"` | `"analyze"` | Execution mode and sandbox policy. |
 | `cwd` | string | `process.cwd()` | Repository or target working directory. |
 | `prompt` | string | required (optional in `review`) | Concrete task instructions sent to Codex via stdin. |
-| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `"ultra"` (`"max"` for `deepseek*`) | Overrides `model_reasoning_effort` for this call. For `deepseek*` models (which support `low`/`high`/`max`), `ultra`/`xhigh`/`persistent` normalize to `max` and `medium` normalizes to `high` (direct GPT-6.x models stay unchanged). |
-| `model` | string | `"gpt-6.2-astra"` (direct) / `"deepseek-v4.1-flash-1017"` (relay) | Model passed via `-m`. Accepts full names or aliases (`"deepseek"` -> `deepseek-v4.1-flash-1017`, `"6.1"`/`"sol"` -> `gpt-6.1-sol`). Relay providers expose `[deepseek-v4.1-flash-1017, gpt-6.1-sol]`. |
-| `serviceTier` | string \| null | `"priority"` (direct) / `null` (relay) | Overrides `service_tier`. Defaults to `"priority"` on direct `openai` and `null` on relay providers (omits `-c service_tier=...`; ignored for `deepseek*`). Host `config.toml` is never modified. |
+| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | config default (`config.toml`) | Optional explicit `model_reasoning_effort` override. When omitted, Codex inherits the active effort configured in `$CODEX_HOME/config.toml`. |
+| `model` | string | config default (`config.toml`) | Optional explicit model override (`-m`). When omitted, Codex inherits the active default model configured in `$CODEX_HOME/config.toml`. |
+| `serviceTier` | string \| null | `null` | Optional `service_tier` override. Omitted by default (no `-c service_tier=...` forced). Pass `"priority"` explicitly to opt into Fast / 2x speed. Host `config.toml` is never modified. |
 | `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. Set `true` for complex tasks that may need multi-turn negotiation via `resume`. |
 | `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. `--last` is rejected. |
 | `worktree` | boolean | `false` | Runs Codex in a new managed Git worktree (`--worktree`). Useful for parallel edits (keep concurrency <= 2). |
@@ -24,6 +24,7 @@
 | `keepPlugins` | boolean | `false` | Keep desktop plugins from `config.toml` enabled. |
 | `keepMcp` | boolean | `false` | Keep MCP servers from `config.toml` enabled. |
 | `progress` | boolean | `true` | Emit concise single-line milestone progress to `stderr` while Codex runs (`stdout` remains pure JSON). Pass `false` for silent `stderr`. |
+| `useSystemProxy` | boolean | `true` | On Windows, dynamically read the active Windows System Proxy (`HKCU\...\Internet Settings`) at runtime and override stale injected `http_proxy`/`https_proxy`/`all_proxy` env vars so Codex always follows your current proxy software automatically. Set `false` to inherit process env proxies as-is. |
 | `dryRun` | boolean | `false` | Return the resolved command and arguments without spawning Codex. |
 
 ## Isolation defaults
