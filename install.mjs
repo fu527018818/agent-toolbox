@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +26,50 @@ const stamp = new Date().toISOString().replaceAll(':', '-');
 async function info(target) {
   try { return await fs.lstat(target); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+async function installWorkerDependencies() {
+  const root = fileURLToPath(new URL('./shared/worker/', import.meta.url));
+  const modules = path.join(root, 'node_modules');
+  const native = `@koromix/koffi-win32-${process.arch}`;
+  const version = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')).dependencies.koffi;
+  async function installed() {
+    try {
+      for (const name of ['koffi', native]) {
+        const manifest = JSON.parse(await fs.readFile(path.join(modules, name, 'package.json'), 'utf8'));
+        if (manifest?.name !== name || manifest.version !== version) return false;
+      }
+    } catch (error) {
+      if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
+      throw error;
+    }
+    // Check the pinned CommonJS load path without loading or locking the native DLL.
+    for (const file of [
+      'koffi/index.cjs', 'koffi/src/koffi/index.cjs', 'koffi/src/koffi/src/static.cjs',
+      `${native}/index.js`, `${native}/win32_${process.arch}/koffi.node`
+    ]) {
+      const stat = await info(path.join(modules, file));
+      if (!stat?.isFile() || stat.size === 0) return false;
+    }
+    return true;
+  }
+  if (await installed()) return;
+
+  // A bundled Node may use npm from a different installation on PATH.
+  const dirs = [path.dirname(process.execPath), ...(process.env.PATH || '').split(path.delimiter)];
+  for (const dir of dirs) {
+    const cli = path.join(dir.replace(/^"(.*)"$/, '$1'), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (!path.isAbsolute(cli) || !await info(cli)) continue;
+    execFileSync(process.execPath, [cli, 'ci', '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund'],
+      { cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
+    if (!await installed()) throw new Error(`Incomplete Koffi ${version} installation (${native}) after npm ci in ${root}.`);
+    return;
+  }
+  throw new Error(`Cannot find npm. Run npm ci --ignore-scripts --include=optional in ${root} and retry.`);
+}
+
+if (process.platform === 'win32' && selected.some(name => name === 'codex' || name === 'antigravity')) {
+  await installWorkerDependencies();
 }
 
 // Keep machine configuration outside linked source directories.

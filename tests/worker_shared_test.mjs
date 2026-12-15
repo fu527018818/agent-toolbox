@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { execFileSync } from 'node:child_process';
 import { test, after } from 'node:test';
+import { alive, started, until, windows, workerFixture } from './windows-worker-fixture.mjs';
 
 // Isolate concurrency and session state from live workers before loading the runtime.
 const temp = os.tmpdir();
@@ -216,4 +217,29 @@ test('an exited wrapper cannot permanently occupy the two slots', () => {
   const second = acquireSlot('codex');
   first.release();
   second.release();
+});
+
+test('Windows jobs outlive timer cleanup and reap descendants on normal and exceptional exit', windows, async t => {
+  const { start, exe } = workerFixture(t, '--input-type=module');
+  const job = new URL('../shared/worker/job.mjs', import.meta.url).href;
+  const script = `
+    import { spawn } from 'node:child_process';
+    import { bindWorkerJob } from ${JSON.stringify(job)};
+    const turn = bindWorkerJob('fixture', () => false);
+    const child = spawn(process.env.FIXTURE, [], { windowsHide: true, stdio: 'ignore' });
+    child.unref();
+    turn.close();
+    process.stdin.once('end', () => {
+      if (process.env.FAIL === 'yes') throw new Error('fixture exception');
+    });
+    process.stdin.resume();
+  `;
+  for (const fail of ['no', 'yes']) {
+    const worker = start({ FIXTURE: exe, FAIL: fail }, { args: ['-e', script], stream: true });
+    const ids = await started(worker);
+    worker.child.stdin.end();
+    assert.equal((await worker.closed)[0], fail === 'yes' ? 1 : 0, worker.errors);
+    if (fail === 'yes') assert.match(worker.errors, /fixture exception/);
+    await until(() => ids.every(pid => !alive(pid)));
+  }
 });

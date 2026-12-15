@@ -1,6 +1,8 @@
 # Gemini Worker Usage
 
-By default, `scripts/run-gemini.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. For multiple turns in one process, see [Same-task reuse](#same-task-reuse). The wrapper invokes the local `agy` CLI (`AGY_BIN` overrides the executable name) and requires no npm packages. Windows turn binding uses Windows PowerShell and .NET Framework.
+By default, `scripts/run-gemini.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. For multiple turns in one process, see [Same-task reuse](#same-task-reuse). The wrapper invokes the local `agy` CLI (`AGY_BIN` overrides the executable name).
+
+On Windows, run `node install.mjs codex` from the toolbox root when installing or upgrading. Both workers share Koffi 3.5.0 in `shared/worker`. To repair just this dependency, run `npm ci --prefix shared/worker --ignore-scripts --include=optional` there. The CLI never installs packages.
 
 Run `node scripts/run-gemini.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
 
@@ -36,7 +38,7 @@ The Windows CLI requires this binding when `CODEX_THREAD_ID` is present. A new C
 
 - Use the existing [Interrupt hook](../../claude-consult/hooks.example.json) with its installed absolute path and trust it in Codex Settings → Hooks. Preserve any other hooks. Each worker checks the matching cancellation marker at launch, every 200 ms while running, and before accepting a result. It never writes Claude session bindings. The marker remains valid for other workers in the same turn.
 - For persisted threads, Node with built-in `node:sqlite` can also check the exact turn's status in Codex's local `thread_history_1.sqlite` index read-only. Only `interrupted` cancels. This fallback depends on the local Codex schema. It reads no transcript. Ephemeral threads require a working hook. An unavailable hook and missing index leave no cancellation signal.
-- Windows PowerShell loads the bundled C# helper with `Add-Type` and binds the wrapper to a private kill-on-close Job Object before starting AGY. This works with `Restricted` execution policy without running a `.ps1` file or changing the policy. Binding failure prevents launch. A cancellation exits the wrapper with code 1 and `abortedReason: "user_interrupt"`. Closing the last job handle also stops descendants if the wrapper dies. No background service is installed. An abrupt process kill can leave a slot for the next invocation to reclaim.
+- The dedicated Node process uses Koffi to bind itself to a private kill-on-close Job Object before starting AGY. Binding failure prevents launch. A cancellation exits the wrapper with code 1 and `abortedReason: "user_interrupt"`. Closing the last job handle also stops descendants if the wrapper dies. No background service is installed. An abrupt process kill can leave a slot for the next invocation to reclaim.
 - Do not retry an interrupted turn. Confirm exit before reporting that work stopped. Already written files remain on disk and requests already sent may incur usage.
 
 ## Request fields

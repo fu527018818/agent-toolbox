@@ -1,0 +1,7 @@
+{
+  "name": "agent-toolbox-worker",
+  "private": true,
+  "dependencies": {
+    "koffi": "3.5.0"
+  }
+}

@@ -72,6 +72,10 @@ node install.mjs codex cursor
 
 安装器给完整技能目录建立链接：Windows 使用 Junction，其他系统使用目录符号链接。修改仓库文件后，工具通过链接读取同一份源码；通过链接编辑也会修改仓库。
 
+Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node install.mjs codex`（Gemini Worker）或 `node install.mjs antigravity`（Codex Worker）。两者共用 `shared/worker/node_modules` 下的 Koffi 3.5.0。首次安装需要 npm 和对应架构的预编译包，安装器按锁文件执行 `npm ci` 并禁用安装脚本。依赖齐全时跳过安装。仅安装 Cursor、Claude 或使用非 Windows 系统时不会安装此依赖。
+
+已有目录链接的用户拉取更新后也需安装一次依赖。重新运行安装器时，若已安装的 Koffi 包清单缺失、无法解析或版本不符，或运行所需文件缺失、为空，安装器会按锁文件重装。若只需强制重装依赖，可运行 `npm ci --prefix shared/worker --ignore-scripts --include=optional`。Worker 启动时不会自动下载依赖。全局环境和业务项目均无需安装 Koffi。
+
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
 | Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 八个技能（不含 `codex-worker`）；本机入口为 `D:\codex\home\skills` |
@@ -87,7 +91,7 @@ node install.mjs codex cursor
 
 ### Windows 停止联动
 
-两个 Worker 共用 `shared/worker/` 下的 Windows Job Object。每次调用单独管理一组进程，Worker 退出时系统会回收它启动的 CLI 和子进程。已写入的文件会保留。绑定时由 Windows PowerShell 的 `Add-Type` 加载随仓库提供的 C# 源码，无需运行 `.ps1` 文件或更改执行策略。若设备策略禁止 `Add-Type`，绑定失败时 Worker 会停止启动。
+两个 Worker 共用 `shared/worker/job.mjs` 的 Windows 进程管理逻辑。每次受管调用由专用 Node 进程通过 Koffi 创建私有 Job Object，在启动 CLI 前绑定自身。正常退出、异常退出或被强制终止时，Windows 会回收这一组进程。已写入的文件会保留。绑定失败时不会启动 CLI。普通模块导入、`--protocol` 和 `dryRun` 不加载原生库。
 
 - **AGY 调用 Codex** 时，直接在 AGY 的命令工具中启动 Worker。运行 `node install.mjs antigravity` 会将独立的 `Stop` 钩子合并到 `~/.gemini/config/hooks.json`，保留其他钩子。AGY 可以直接结束命令，也可以通过 `USER_CANCELED` 通知当前会话的 Worker。会话隔离和限制见 [Codex Worker 停止说明](skills/codex-worker/references/usage.md#stop-and-cancellation)。
 - **Codex 调用 Gemini** 时须传入当前会话和回合 ID。Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.mjs`。同一回合的已绑定 Worker 收到中断信号后会退出。配置要求、备用信号和限制见 [Gemini Worker 停止说明](skills/gemini-worker/references/usage.md#stop-and-cancellation)。
@@ -101,7 +105,7 @@ node install.mjs codex cursor
 
 ## 服务器安装
 
-本地和服务器均使用 Node.js 22+，无需安装额外 npm 包。服务器需要 Linux 和已登录的 Claude CLI，请使用运行 Claude 的普通用户，并确保非交互式 SSH 会话也能找到 `node`。从旧版升级时，先结束正在运行的咨询和手动历史会话，再从本地仓库根目录重新部署。
+Claude Consult 的部署和运行使用 Node.js 22+，无需安装额外 npm 包。服务器需要 Linux 和已登录的 Claude CLI，请使用运行 Claude 的普通用户，并确保非交互式 SSH 会话也能找到 `node`。从旧版升级时，先结束正在运行的咨询和手动历史会话，再从本地仓库根目录重新部署。
 
 ```powershell
 node server/deploy.mjs
@@ -128,6 +132,9 @@ node server/deploy.mjs
 ```powershell
 # 隔离的链接安装、配置迁移和重复安装测试
 node --test tests/install_test.mjs
+
+# Windows 上在临时副本中验证首次安装、依赖恢复和目录链接，会调用 npm
+node --test tests/worker_install_test.mjs
 
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
 node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/stream_test.mjs skills/gemini-worker/tests/interrupt_test.mjs

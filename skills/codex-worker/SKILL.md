@@ -16,6 +16,8 @@ Before the first delegation, read the [shared protocol](../../shared/worker/prot
 
 ## Invoke
 
+On Windows, `node install.mjs antigravity` from the toolbox root provisions the shared Koffi dependency and Stop hook. See [usage](references/usage.md#stop-and-cancellation) for upgrade and repair instructions.
+
 Resolve `scripts/run-codex.mjs` from this skill. Send one UTF-8 JSON request via stdin and inspect the single JSON summary on stdout. See [usage](references/usage.md) for fields and examples. Use `dryRun: true` to preview.
 
 - Codex uses `exec --json`. Set `persist: true` on the initial request if follow-up is likely. Otherwise the session is ephemeral.

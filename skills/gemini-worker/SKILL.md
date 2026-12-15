@@ -16,6 +16,8 @@ Before the first delegation, read the [shared protocol](../../shared/worker/prot
 
 ## Invoke
 
+On Windows, `node install.mjs codex` from the toolbox root provisions the shared Koffi dependency for managed runs. See [usage](references/usage.md) for upgrade and repair instructions.
+
 Resolve `scripts/run-gemini.mjs` from this skill. Send one UTF-8 JSON request via stdin and inspect the single JSON summary on stdout. See [usage](references/usage.md) for fields and examples. Use `dryRun: true` to preview.
 
 - On Windows under Codex, get `thread_id` and `turn_id` from `nodeRepl.requestMeta["x-codex-turn-metadata"]` for the current call. Launch a dedicated CLI with `run-gemini.mjs [--stream] --codex-turn <thread_id> <turn_id>` for every live invocation, including resume. Never invent IDs, substitute the AGY session ID, or carry a stream across Codex turns. See [Stop and cancellation](references/usage.md#stop-and-cancellation).
