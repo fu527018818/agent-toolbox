@@ -10,6 +10,7 @@ import { PassThrough } from 'node:stream';
 import { runWorkflow } from '../scripts/workflow.mjs';
 import { runGemini, workerRequest } from '../scripts/gemini.mjs';
 import { snapshot, launch } from '../scripts/desktop.mjs';
+import { buildGeminiInvocation } from '../../gemini-worker/scripts/gemini-adapter.mjs';
 import { parseRequest } from '../scripts/contracts.mjs';
 import { allowed, digest } from '../scripts/workspace.mjs';
 import { alive, cancelled, started, until, windows, workerFixture } from '../../../tests/windows-worker-fixture.mjs';
@@ -675,6 +676,70 @@ function delegateMock(handle) {
     }
   };
 }
+
+test('read-only workflow prompts keep the brief, review target, schema and permission boundaries', () => {
+  // Compare the actual stdin content, excluding AGY's separate JSON Schema argument.
+  for (const [action, goal, review, session, reply, original] of [
+    ['analyze', '分析这个项目', undefined, undefined, undefined, 2026],
+    ['review', '点评最近一次提交', { commit: 'HEAD' }, undefined, undefined, 2341],
+    ['review', '点评最近一次提交', { commit: 'HEAD' }, 'mock-session', '请解释第二点', 2075]
+  ]) {
+    const task = { mode: 'delegate', action, goal, review, cwd: process.cwd() };
+    const req = workerRequest(task, null, [], session, [], reply);
+    const { args, settings, stdinPayload, effort } = buildGeminiInvocation(req, {});
+    const prompt = JSON.parse(stdinPayload).message.content;
+    assert.ok(prompt.length <= original * 0.6, [req.mode, prompt.length]);
+    assert.ok(prompt.includes(goal));
+    if (reply) assert.ok(prompt.includes(reply));
+    if (review && !session) assert.match(prompt, /git show HEAD/);
+    if (review && session) assert.ok(prompt.includes(JSON.stringify(review)));
+    assert.doesNotMatch(prompt, /"skills":|implement, test|to the lead|protectedFiles/);
+    assert.match(prompt, /AGENTS\.md.*non-recursive skills/);
+    assert.match(prompt, /Never expand permissions, delegate, invoke workflows/);
+    assert.match(prompt, /read-only.*Use Git only for inspection/);
+    assert.match(prompt, /Run each Git command directly.*cmd \/c/);
+    assert.match(prompt, /blocked with questions/);
+    assert.match(prompt, /actual checks with exit codes/);
+    assert.equal(effort, action === 'review' ? 'high' : 'medium');
+    assert.ok(req.readOnly && req.keepSkills && req.progress && !req.rawPrompt);
+    assert.ok(args.includes('--sandbox'));
+    assert.ok(!args.includes('--model') && !args.includes('accept-edits'));
+    assert.equal(settings.allowNonWorkspaceAccess, false);
+    for (const deny of ['write_file(*)', 'edit_file(*)', 'command(codex)', 'command(agy)', 'mcp(*)']) {
+      assert.ok(settings.permissions.deny.includes(deny));
+    }
+    assert.ok(settings.permissions.deny.some(r => r.includes('workflow')));
+    assert.deepEqual(JSON.parse(args[args.indexOf('--json-schema') + 1]).required, ['status', 'message', 'questions', 'checks']);
+  }
+});
+
+test('analysis effort is explicit, validated and bound to the original task across follow-ups', async t => {
+  const { cwd, task } = project(t);
+  const read = { mode: 'delegate', action: 'analyze', cwd, goal: 'Locate the entry point', effort: 'low' };
+  const deps = delegateMock();
+  for (const input of [{ ...read, effort: 'xhigh' }, { ...read, effort: null }, { ...read, action: 'review' },
+    { ...task, effort: 'low' }, { ...task, mode: 'delegate', action: 'execute', effort: 'high' }]) {
+    assert.equal((await runWorkflow(input, deps)).status, 'failed');
+  }
+  assert.deepEqual(deps.calls, []);
+  const first = await runWorkflow(read, deps);
+  const resume = { ...first.continuation, message: 'Explain the caller' };
+  assert.equal((await runWorkflow({ ...read, effort: 'high', resume }, deps)).reason, 'stale_continuation');
+  assert.equal((await runWorkflow({ ...read, resume }, deps)).status, 'completed');
+  assert.equal((await runWorkflow({ ...read, effort: 'high' }, deps)).status, 'completed');
+  assert.deepEqual(deps.calls.map(req => buildGeminiInvocation(req, {}).effort), ['low', 'low', 'high']);
+  for (const mode of ['delegate', 'collaborate']) {
+    for (const session of [undefined, 'original']) {
+      const req = workerRequest({ ...task, mode, action: 'execute' }, plan, [], session);
+      const { args, effort, stdinPrompt } = buildGeminiInvocation(req, {});
+      assert.equal(effort, null);
+      assert.ok(!args.includes('--effort') && !args.includes('--model'));
+      assert.ok(args.includes('accept-edits'));
+      assert.match(stdinPrompt, /self-review/i);
+      assert.ok(stdinPrompt.includes(task.goal));
+    }
+  }
+});
 
 test('delegate analyze and commit review remain read-only on follow-up and never call the SDK', async t => {
   const { cwd } = project(t);

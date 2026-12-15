@@ -111,7 +111,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     ? buildReviewPrompt(review, String(options.prompt ?? '').trim())
     : options.prompt;
   const userPrompt = buildPrompt(body, {
-    rawPrompt, keepSkills, delegated: options.workflowMode === 'delegate', extraRules: readOnly ? READ_ONLY_RULES : []
+    rawPrompt, keepSkills, readOnly, delegated: options.workflowMode === 'delegate', extraRules: readOnly ? READ_ONLY_RULES : []
   });
 
   const settings = buildSessionSettings({
@@ -128,7 +128,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     '--print-timeout', '0s',
     '--disable-slash-commands'
   ];
-  // Leave the selected AGY variant intact for execution and follow-ups.
+  // Writable calls and repairs keep the selected AGY variant.
   if (effort !== null) args.push('--effort', effort);
 
   if (sandbox) {

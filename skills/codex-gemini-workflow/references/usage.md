@@ -11,6 +11,10 @@
 - `@gemini 实现这个功能`、`修复这个问题` 默认走 `collaborate/execute`。桌面先确定方案、边界、检查和验收标准。只读请求不能填成协作写入。显式要求协作但只允许分析时，先澄清支持的组合。
 - `继续刚才的任务` 使用原任务和最近一次凭据。换模式、切换任务或变更授权需重新核实现场和权限，不能借续接改动原范围。撤销授权立即停止。
 
+合并同一目标下可以一起回答的只读问题，保留用户原话、点评范围和限制。例如，“找出入口、梳理调用关系并解释取消如何传递”可以发一次 `analyze`。不要跨仓库或权限合并，不为已知的关联问题逐条启动新会话。
+
+仅 `delegate/analyze` 接受可选的 `effort`。简单定位可选 `"low"` 或 `"medium"`，常规项目分析默认 `"medium"`，复杂方案比较可选 `"high"`。点评固定 `"high"`。只读追问原样带回初始任务，沿用最初的设置。实现和返工不传 `effort`，保留 AGY 当前设置。脚本不推断问题难度，不自动切换模型或降级重试。
+
 ## 从 Node REPL 启动
 
 只导入真实路径下的 `scripts/desktop.mjs`。由启动器读取当前 `nodeRepl.requestMeta["x-codex-turn-metadata"]` 的 `thread_id` 和 `turn_id`，再启动 `workflow.mjs`。任务通过 stdin 传入一份 UTF-8 JSON。禁用直接调用 AGY、执行内部 Worker、导入底层 `runGemini()` 及临时包装脚本等旁路。入口标记、子会话检查和权限校验用于防误调用，普通 Node 模块与环境变量无法隔离同权限的本机代码。
@@ -28,7 +32,7 @@ const cwd = "D:/code/example"
 ```js
 const task = { mode: "delegate", action: "review", cwd,
   goal: "点评最近一次提交", review: { commit: "HEAD" } }
-// 只读分析可改用 { mode: "delegate", action: "analyze", cwd, goal: "分析这个项目" }
+// 简单定位可改用 { mode: "delegate", action: "analyze", cwd, goal: "找出 CLI 入口", effort: "low" }
 ```
 
 全权委托写入必须传 `authorized: true`、允许路径及原始基线。用户已有的 `decisions`、`excludedPaths`、`acceptance`、`checks` 可一并传递，省略时默认空数组。不得自行扩大范围或追加技术要求。
@@ -169,4 +173,6 @@ nodeRepl.write(await closed.finished)
 
 专用验收 Hook 已移除。宿主结束回合时不再自动提醒补签，也不再返回 `guardActive`。桌面端直接按上节完成一次签收。旧版写入凭据缺少可核实的写入标识时返回 `unverifiable_write`，仅可取消。先检查已有文件和上次执行结果，禁止重放。
 
-若曾手动安装，获得授权后仅移除 `$CODEX_HOME/hooks.json` 中指向 `codex-guard-hook.mjs` 的 `UserPromptSubmit`、`Stop` 和 `Interrupt` 命令。保留其他钩子和[共享中断命令](../../../README.md#windows-停止联动)的 `Interrupt`、`SessionEnd`，按需重新检查信任状态。安装器不会改动本机配置。
+若曾手动安装，获得授权后在 `$CODEX_HOME/hooks.json` 中按脚本路径清理。仅移除指向 `gemini-worker/scripts/codex-guard-hook.mjs` 的命令。检查 `UserPromptSubmit`、`Stop`、`Interrupt`，更早的配置还可能在 `PreToolUse` 和 `SessionEnd` 中登记。保留同一事件下的其他命令，不要删除整个事件。
+
+`claude-consult/scripts/interrupt.ps1` 属于共享停止机制。经授权升级时，用[共享中断配置](../../../README.md#windows-停止联动)生成的 `Interrupt` 和 `SessionEnd` 命令替换原有共享命令，避免重复注册。重新检查信任和启用状态。安装器不会改动本机配置。

@@ -1,3 +1,9 @@
+const READ_ONLY_DELEGATE = [
+  'You own technical decisions within the assigned scope. Investigate and explain your conclusions.',
+  'Follow this task and its limits first, then applicable AGENTS.md, then relevant non-recursive skills (SKILL.md).',
+  'Never expand permissions, delegate, invoke workflows or run codex/agy CLIs.'
+].join('\n');
+
 export function buildWorkerPreamble(keepSkills = true, delegated = false) {
   const skillRules = keepSkills
     ? [
@@ -32,10 +38,11 @@ export function buildWorkerPreamble(keepSkills = true, delegated = false) {
 
 export const WORKER_PREAMBLE = buildWorkerPreamble(true);
 
-export function buildPrompt(prompt, { rawPrompt = false, keepSkills = true, delegated = false, extraRules = [] } = {}) {
+export function buildPrompt(prompt, { rawPrompt = false, keepSkills = true, delegated = false, readOnly = false, extraRules = [] } = {}) {
   const text = String(prompt ?? '').trim();
   if (!text) throw new Error('prompt is required and must be non-empty.');
   if (rawPrompt) return text;
-  const preamble = [buildWorkerPreamble(keepSkills, delegated), ...extraRules].join('\n');
+  const rules = delegated && readOnly && keepSkills ? READ_ONLY_DELEGATE : buildWorkerPreamble(keepSkills, delegated);
+  const preamble = [rules, ...extraRules].join('\n');
   return `${preamble}\n\n---\n\n${text}`;
 }

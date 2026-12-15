@@ -29,22 +29,20 @@ function projectSkills(task, paths) {
   return [...required];
 }
 
-export function workerRequest(task, plan, feedback, sessionId, extraPaths = [], message) {
-  const { cwd, goal, decisions, allowedPaths, excludedPaths, acceptance, checks, baseline } = task;
+function writePrompt(task, plan, feedback, sessionId, extraPaths, message) {
+  const { goal, decisions, allowedPaths, excludedPaths, acceptance, checks, baseline } = task;
   const delegated = task.mode === 'delegate';
-  const readOnly = delegated && task.action !== 'execute';
-  const skills = readOnly ? [] : projectSkills(task,
+  const skills = projectSkills(task,
     [...(plan?.paths ?? []), ...extraPaths, ...(sessionId || delegated ? allowedPaths : [])]);
   const context = { goal, decisions, allowedPaths, excludedPaths, protectedFiles: baseline?.files.map(item => item.path),
     acceptance, checks, skills };
-  const prompt = delegated ? [
+  return delegated ? [
     'You own this task. Answer the user directly in their language. Do not delegate or invoke workflows.',
-    readOnly ? 'Read-only. Investigate and answer without editing, installing or testing changes.' :
-      'Investigate, choose the solution within authorization, implement, self-review, test and fix issues yourself. ' +
+    'Investigate, choose the solution within authorization, implement, self-review, test and fix issues yourself. ' +
       'Respect allowedPaths, exclusions, protected files, AGENTS.md and required skills. Never stage, commit, push or sign acceptance.',
     'Never expand permissions. Return blocked with questions for decisions outside user authorization. ' +
     'Otherwise return completed or failed with empty questions. Put the full answer in message. Report actual checks and exit codes only.',
-    JSON.stringify({ ...context, action: task.action, review: task.review, userReply: message })
+    JSON.stringify({ ...context, action: task.action, userReply: message })
   ].join('\n') : [
     'Implement only the authorized task. Follow applicable AGENTS.md and use read_file on required skills before edits.',
     'Do not edit protected files or skill directories, delegate, invoke workflows, sign acceptance, stage, commit or push.',
@@ -53,10 +51,24 @@ export function workerRequest(task, plan, feedback, sessionId, extraPaths = [], 
     'List cumulative task changes still present in Git, including new files. Use cwd-relative paths with forward slashes.',
     JSON.stringify({ ...context, plan, feedback })
   ].join('\n');
+}
+
+export function workerRequest(task, plan, feedback, sessionId, extraPaths = [], message) {
+  const { cwd, goal, action, review } = task;
+  const delegated = task.mode === 'delegate';
+  const readOnly = delegated && action !== 'execute';
+  // The adapter already formats the review target for the initial review.
+  const prompt = readOnly ? [
+    'Do not install packages or run tests. Put the full answer in message, in the language of the user.',
+    'If authorization or a decision is missing, return blocked with questions. Otherwise return completed or failed with questions: [].',
+    'List only actual checks with exit codes.',
+    JSON.stringify({ goal, action, review: sessionId ? review : undefined, userReply: message })
+  ].join('\n') : writePrompt(task, plan, feedback, sessionId, extraPaths, message);
   return {
     workflowMode: task.mode ?? 'collaborate', taskAction: task.action ?? 'execute',
     mode: sessionId ? 'resume' : task.action ?? 'execute', ...(sessionId ? { sessionId } : {}),
-    ...(task.review && !sessionId ? { review: task.review } : {}),
+    ...(review && !sessionId ? { review } : {}),
+    ...(readOnly ? { effort: action === 'review' ? 'high' : task.effort ?? 'medium' } : {}),
     cwd, prompt, progress: true, readOnly, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
     denyRules: ['command(regex:.*workflow\\.mjs.*)'],
     outputSchema: JSON.stringify(outputSchema(delegated ? delegateSchema : reportSchema))
