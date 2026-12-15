@@ -26,7 +26,51 @@ const prompts = {
   ].join(' ')
 };
 
-export async function askCodex(client, stage, context, signal, usage) {
+// Mirror Thread.run's final-message semantics, retaining only aggregate
+// activity. Never forward item text, command strings, tool inputs or results.
+async function runTurn(thread, prompt, options, activity) {
+  if (!thread.runStreamed) return thread.run(prompt, options);
+  const started = Date.now();
+  let last = started, events = 0, finalResponse, usage, completed = false;
+  const tools = new Set();
+  const stats = () => ({ events, toolCalls: tools.size, elapsedMs: Date.now() - started, idleMs: Date.now() - last });
+  const report = data => { if (!options.signal.aborted) activity({ ...stats(), ...data }); };
+  const timer = setInterval(() => report({}), 60000);
+  const stopTimer = () => clearInterval(timer);
+  options.signal.addEventListener('abort', stopTimer, { once: true });
+  try {
+    const stream = await thread.runStreamed(prompt, options);
+    for await (const event of stream.events) {
+      options.signal.throwIfAborted();
+      events++;
+      last = Date.now();
+      if (event.type === 'turn.failed' || event.type === 'error') {
+        throw new Error(event.error?.message || event.message || 'SDK turn failed.');
+      }
+      if (event.type === 'turn.completed') {
+        usage = event.usage;
+        completed = true;
+      }
+      const item = event.item;
+      if (event.type === 'item.completed' && item?.type === 'agent_message' &&
+          (!item.phase || item.phase === 'final_answer')) finalResponse = item.text;
+      if (['command_execution', 'mcp_tool_call', 'web_search'].includes(item?.type)) {
+        tools.add(item.id);
+        const data = { tool: item.type };
+        if (['in_progress', 'completed', 'failed'].includes(item.status)) data.status = item.status;
+        report(data);
+      }
+    }
+    if (!completed || !finalResponse) throw new Error('Incomplete SDK turn.');
+    report({});
+    return { usage, finalResponse };
+  } finally {
+    stopTimer();
+    options.signal.removeEventListener('abort', stopTimer);
+  }
+}
+
+export async function askCodex(client, stage, context, signal, usage, activity = () => {}) {
   signal.throwIfAborted();
   const thread = client.startThread({
     workingDirectory: context.task.cwd, sandboxMode: 'read-only', approvalPolicy: 'never', webSearchMode: 'disabled'
@@ -41,7 +85,7 @@ export async function askCodex(client, stage, context, signal, usage) {
   signal.addEventListener('abort', abort, { once: true });
   let result;
   try {
-    result = await Promise.race([thread.run(prompt, { outputSchema: outputSchema(schema), signal }), cancelled]);
+    result = await Promise.race([runTurn(thread, prompt, { outputSchema: outputSchema(schema), signal }, activity), cancelled]);
   } finally {
     signal.removeEventListener('abort', abort);
     clearTimeout(timer);

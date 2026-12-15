@@ -208,6 +208,17 @@ test('Gemini preserves structured-only results and flags denied actions', async 
   assert.equal(result.deniedActions.length, 1);
 });
 
+test('Gemini counts tool steps once and never fills a missing response session from the request', async () => {
+  const step = { event: 'step_update', step_update: { step_index: 1, tool_info: { name: 'read_file' } } };
+  const result = await runGemini({ ...common, mode: 'resume', sessionId: 'prior', readOnly: true }, env, mock([
+    step, step, { ...step, step_update: { ...step.step_update, step_index: 3 } },
+    { event: 'result', result: { status: 'SUCCESS', response: 'done' } }
+  ]));
+  assert.equal(result.toolCalls, 2);
+  assert.equal(result.events, 4);
+  assert.equal(result.sessionId, null);
+});
+
 test('an exited wrapper cannot permanently occupy the two slots', () => {
   const url = new URL('../shared/worker/state.mjs', import.meta.url).href;
   execFileSync(process.execPath, ['--input-type=module', '-e',

@@ -5,7 +5,8 @@ import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { bindCodexTurn, interruptMarker } from '../../gemini-worker/scripts/codex-turn.mjs';
 import { matchesAcceptance, turnGuard } from '../../gemini-worker/scripts/guard.mjs';
 import { consume, readPause, restorePause, savePause } from './checkpoints.mjs';
-import { limit, requestSchema, resumeSchema, validate } from './contracts.mjs';
+import { eventStream, terminalType } from './events.mjs';
+import { limit, parseRequest } from './contracts.mjs';
 import { buildGraph, recursionLimit } from './graph.mjs';
 import { capacity, inspectWorkspace } from './nodes.mjs';
 import { initial, resultOf, stop } from './state.mjs';
@@ -17,19 +18,21 @@ async function prepareResume(runtime, resume, saver, config) {
   runtime.plannedPaths = resume.plannedPaths;
   const { turnId, guardRun, checkpoint, kind } = saved;
   const previous = turnGuard(threadId, turnId);
-  const action = resume.action ?? 'rework';
+  const action = resume.action ?? (task.mode === 'delegate' ? 'reply' : 'rework');
   if (previous.cancelled() || fs.existsSync(interruptMarker(threadId, turnId))) {
     consume(resume, directory);
     return stop('cancelled', 'user_interrupt');
   }
   if (action !== 'cancel') {
-    const { changedFiles, expected, conflicts } = inspectWorkspace(task);
+    const { changedFiles, expected, conflicts } = inspectWorkspace(runtime);
     last.changedFiles = changedFiles;
     if (expected !== checkpoint.channel_values.expected) return stop('blocked', 'stale_continuation');
     if (conflicts.length) return stop('blocked', 'scope_conflict', conflicts);
-    const guarded = guardRun && previous.state();
-    if (guardRun && (guarded?.last?.id !== guardRun || guarded.running)) return stop('blocked', 'superseded_write');
-    if (action === 'accept') {
+    const guarded = guardRun && previous.state(task.mode);
+    if (guardRun && (guarded?.last?.id !== guardRun || guarded.running || guarded.superseded)) return stop('blocked', 'superseded_write');
+    if (task.mode === 'delegate') {
+      if (kind !== 'followup' || !resume.message) return stop('blocked', 'stale_continuation');
+    } else if (action === 'accept') {
       if (kind !== 'acceptance' || (guardRun && !matchesAcceptance(guarded.decision, resume))) {
         return stop('blocked', 'desktop_acceptance_required');
       }
@@ -43,7 +46,7 @@ async function prepareResume(runtime, resume, saver, config) {
   poll();
   if (!consume(resume, directory)) return stop('blocked', 'stale_continuation');
   const resolved = resume.decisions ? { ...task, decisions: [...task.decisions, ...resume.decisions] } : task;
-  return new Command({ resume: { task: resolved, action, feedback: resume.feedback, changedFiles: last.changedFiles } });
+  return new Command({ resume: { task: resolved, action, message: resume.message, feedback: resume.feedback, changedFiles: last.changedFiles } });
 }
 
 export async function runWorkflow(input, options = {}) {
@@ -51,38 +54,46 @@ export async function runWorkflow(input, options = {}) {
   const { threadId, turnId, guard, signal = new AbortController().signal, check, stderr = process.stderr,
     progress = event => stderr.write(JSON.stringify(event) + '\n') } = options;
   const poll = () => { check?.(); signal.throwIfAborted(); };
-  const runtime = { ...options, poll, progress, stderr, last: initial() };
+  const runtime = { ...options, poll, last: initial() };
   let ticket;
   function finish(state, { rescan = state.status === 'cancelled' } = {}) {
-    const result = { ...resultOf(state), workflowId: runtime.workflowId };
+    runtime.workflowId ??= randomUUID();
+    runtime.emit ??= eventStream(runtime.workflowId, progress);
+    const result = { ...resultOf(state), workflowId: runtime.workflowId,
+      mode: runtime.task?.mode, action: runtime.task?.action };
     if (runtime.task && rescan) {
-      try { result.changedFiles = inspectWorkspace(runtime.task).changedFiles; }
+      try { result.changedFiles = inspectWorkspace(runtime).changedFiles; }
       catch (cause) { result.unresolved = [...result.unresolved, cause.message]; }
     }
     result.durationMs = Date.now() - start;
     if (ticket) {
-      result.pause = ticket;
-      if (state.roundsUsed < limit) result.continuation = ticket;
+      if (state.status !== 'completed') result.pause = ticket;
+      if (result.mode === 'delegate' || state.roundsUsed < limit) result.continuation = ticket;
     }
-    progress({ stage: state.stage, round: state.roundsUsed, status: state.status });
+    runtime.emit(terminalType(result), state.stage, state.roundsUsed, {
+      status: state.status, files: result.changedFiles.length, unresolved: result.unresolved.length, elapsedMs: result.durationMs
+    });
     return result;
   }
 
   try {
     if (process.env.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
     poll();
-    const { resume: raw, ...request } = input;
-    const task = validate(request, requestSchema, 'task');
+    const { task, resume } = parseRequest(input);
+    if (!isMainEntry(import.meta.url) && (!options.worker || (task.mode === 'collaborate' && !options.codex))) {
+      throw new Error('Use the desktop workflow to start production providers.');
+    }
     runtime.task = task;
-    const resume = raw === undefined ? null : validate(raw, resumeSchema, 'resume');
     const workflowId = resume?.workflowId ?? randomUUID();
     runtime.workflowId = workflowId;
+    runtime.emit = eventStream(workflowId, progress);
     const saver = new MemorySaver();
     const config = { configurable: { thread_id: workflowId }, signal, recursionLimit, durability: 'sync' };
     const graph = buildGraph(runtime, saver);
     runtime.last = initial(task);
     let entry = runtime.last;
-    progress({ stage: 'workflow', workflowId });
+    runtime.emit('workflow_started', 'workflow', resume?.roundsUsed ?? 0,
+      { mode: task.mode, action: task.action, resuming: Boolean(resume) });
     if (resume) {
       Object.assign(runtime.last, { stage: 'resume', roundsUsed: resume.roundsUsed, sessionId: resume.sessionId });
       entry = await prepareResume(runtime, resume, saver, config);
@@ -95,22 +106,23 @@ export async function runWorkflow(input, options = {}) {
     poll();
     const kind = state.__interrupt__?.[0]?.value;
     if (kind) {
-      const current = inspectWorkspace(task);
+      const current = inspectWorkspace(runtime);
       poll();
       if (current.expected !== state.expected || current.conflicts.length) {
         return finish({ ...state, changedFiles: current.changedFiles,
           ...stop('blocked', 'workspace_changed', current.conflicts) });
       }
       let guardRun = null;
-      if (state.roundsUsed && guard?.enabled()) {
-        const latest = guard.state()?.last;
-        if (latest?.workflow !== process.pid || latest.sessionId !== state.sessionId) {
+      if (task.action === 'execute' && state.roundsUsed && guard?.enabled()) {
+        const { last: latest, superseded } = guard.state(task.mode) ?? {};
+        if (superseded || latest?.workflow !== process.pid || latest.sessionId !== state.sessionId) {
           return finish({ ...state, ...stop('blocked', 'superseded_write') });
         }
         guardRun = latest.id;
       }
       ticket = await savePause(saver, config, kind, {
         workflowId, task: state.task, threadId, turnId, guardRun, directory: options.directory,
+        root: (task.baseline ?? runtime.readBaseline).root,
         plannedPaths: state.implementationPlan?.paths ?? runtime.plannedPaths
       });
       poll();
@@ -151,7 +163,8 @@ if (isMainEntry(import.meta.url)) {
   let turn;
   try {
     if (process.env.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
-    const args = process.argv.slice(2);
+    if (process.argv[2] !== '--desktop') throw new Error('Use @gemini through desktop.mjs.');
+    const args = process.argv.slice(3);
     if (!args.length) throw new Error('Pass --codex-turn <thread_id> <turn_id>.');
     turn = bindCodexTurn(args, cancel);
     let raw = '';
@@ -167,9 +180,11 @@ if (isMainEntry(import.meta.url)) {
       // Exit closes the last kill-on-close Job handle even if inherited pipes remain open.
       process.stdout.write(output, () => process.exit(1));
     } else process.stdout.write(output);
-    if (!['ready_for_acceptance', 'accepted'].includes(result.status)) process.exitCode = 1;
+    if (!['ready_for_acceptance', 'accepted', 'completed'].includes(result.status)) process.exitCode = 1;
   } catch (error) {
-    console.log(JSON.stringify({ stage: 'input', status: 'failed', reason: error.message, roundsUsed: 0 }));
+    const workflowId = randomUUID();
+    eventStream(workflowId, event => console.error(JSON.stringify(event)))('failed', 'input', 0, { status: 'failed' });
+    console.log(JSON.stringify({ workflowId, stage: 'input', status: 'failed', reason: error.message, roundsUsed: 0 }));
     process.exitCode = 1;
   } finally {
     turn?.close();

@@ -433,7 +433,8 @@ test('pause contains no task, source, prompts, model output, usage or desktop ev
   assert.notEqual(result.workflowId, deps.threadId);
   assert.notEqual(result.workflowId, deps.turnId);
   assert.notEqual(result.workflowId, result.sessionId);
-  assert.deepEqual(deps.events.filter(event => !event.status).map(event => event.stage),
+  assert.deepEqual(deps.events.filter(event => ['workflow_started', 'stage_started', 'checks_completed'].includes(event.type))
+    .map(event => event.stage),
     ['workflow', 'baseline', 'plan', 'execute', 'inspect', 'checks', 'review', 'verify']);
 });
 
@@ -581,6 +582,301 @@ test('cancellation during inspection and verification discards success and await
   assert.ok(closed);
 });
 
+const delegated = { status: 'completed', message: 'Gemini response', questions: [], checks: [] };
+
+function delegateMock(handle) {
+  const calls = [], events = [];
+  let sdkCalls = 0;
+  return {
+    threadId: appThread, turnId: randomUUID(), directory, calls, events,
+    codex: { startThread() { sdkCalls++; throw new Error('Unexpected SDK call'); } },
+    get sdkCalls() { return sdkCalls; },
+    progress: event => events.push(event),
+    async worker(request, { activity, signal }) {
+      calls.push(request);
+      activity({ events: 10, idleMs: 1, elapsedMs: 10, toolCalls: 2 });
+      const extra = await handle?.(request, signal);
+      return { code: 0, result: { ...completed, readOnly: request.readOnly, structuredOutput: delegated, ...extra } };
+    }
+  };
+}
+
+test('delegate analyze and commit review remain read-only on follow-up and never call the SDK', async t => {
+  const { cwd } = project(t);
+  for (const action of ['analyze', 'review']) {
+    const review = action === 'review' ? { commit: 'HEAD' } : undefined;
+    const task = { mode: 'delegate', action, cwd, goal: 'Investigate this project', ...(review && { review }) };
+    const deps = delegateMock();
+    const first = await runWorkflow(task, deps);
+    assert.equal(first.status, 'completed', JSON.stringify(first));
+    assert.equal(first.pause, undefined);
+    assert.equal(first.message, delegated.message);
+    assert.equal(first.action, action);
+    assert.equal(first.mode, 'delegate');
+    assert.deepEqual(deps.calls[0].review, review);
+    const resume = { ...first.continuation, message: 'Explain that conclusion' };
+    const request = { ...task, action: 'resume', resume };
+    delete request.mode;
+    const next = await runWorkflow(request, deps);
+    assert.equal(next.status, 'completed', JSON.stringify(next));
+    assert.equal(next.roundsUsed, 2);
+    assert.equal(next.workflowId, first.workflowId);
+    assert.deepEqual(deps.calls.map(c => c.mode), [action, 'resume']);
+    assert.equal(deps.calls[1].sessionId, first.sessionId);
+    assert.ok(deps.calls[1].prompt.includes(resume.message));
+    for (const req of deps.calls) {
+      assert.equal(req.workflowMode, 'delegate');
+      assert.equal(req.readOnly, true);
+      assert.equal(req.rawPrompt, false);
+      assert.equal(req.keepSkills, true);
+      assert.ok(JSON.parse(req.outputSchema).required.includes('message'));
+    }
+    assert.equal((await runWorkflow(request, deps)).reason, 'stale_continuation');
+    assert.equal(deps.sdkCalls, 0);
+    assert.equal(deps.events.some(e => e.source === 'codex-sdk'), false);
+    assert.deepEqual(next.usage.sdk, []);
+    const raw = fs.readFileSync(path.join(directory, next.continuation.checkpoint + '.json'), 'utf8');
+    for (const text of [task.goal, resume.message, delegated.message, 'user.txt']) assert.ok(!raw.includes(text));
+  }
+});
+
+test('delegate execute relays questions and replies with the same authorization, no review or automatic repair', async t => {
+  const { cwd, task: { baseline }, write } = project(t);
+  const task = { mode: 'delegate', action: 'execute', authorized: true, cwd, goal: 'Implement it', baseline, allowedPaths: ['src'] };
+  const questions = ['Which public API should remain?'];
+  const deps = delegateMock(request => {
+    if (request.mode === 'execute') {
+      write('src/file.txt', 'partial');
+      return { structuredOutput: { ...delegated, status: 'blocked', message: 'Need a decision', questions } };
+    }
+    write('src/file.txt', 'done');
+    return { structuredOutput: { ...delegated, checks: report.checks } };
+  });
+  const first = await runWorkflow(task, deps);
+  assert.equal(first.reason, 'decision_required', JSON.stringify(first));
+  assert.deepEqual(first.questions, questions);
+  assert.deepEqual(first.unresolved, questions);
+  assert.equal(deps.events.at(-1).type, 'decision_required');
+  assert.equal(deps.calls.length, 1);
+  const resume = { ...first.continuation, message: 'Keep the API' };
+  for (const changes of [{ allowedPaths: ['.'] }, { authorized: false }, { goal: 'different' },
+    { mode: 'collaborate' }, { resume: { ...resume, sessionId: 'different' } }]) {
+    const result = await runWorkflow({ ...task, resume, ...changes }, deps);
+    assert.ok(['blocked', 'failed'].includes(result.status));
+  }
+  assert.equal(deps.calls.length, 1);
+  const second = await runWorkflow({ ...task, action: 'resume', resume }, deps);
+  assert.equal(second.status, 'completed', JSON.stringify(second));
+  assert.deepEqual(second.changedFiles, ['src/file.txt']);
+  assert.deepEqual(second.checks, report.checks);
+  assert.equal(second.message, delegated.message);
+  assert.deepEqual(deps.calls.map(r => r.mode), ['execute', 'resume']);
+  assert.ok(deps.calls.every(r => !r.readOnly && r.workflowMode === 'delegate'));
+  assert.equal(deps.sdkCalls, 0);
+  assert.deepEqual(second.evidence, []);
+  assert.equal(deps.events.at(-1).type, 'completed');
+});
+
+test('invalid routes, unbound sessions, forged mode changes and read-only upgrades cannot dispatch', async t => {
+  const { cwd, task } = project(t);
+  const deps = delegateMock();
+  const read = { mode: 'delegate', action: 'analyze', cwd, goal: task.goal };
+  for (const input of [{ ...task, mode: null }, { ...task, action: null }, { cwd }, { ...read, goal: ' ' }, { ...read, action: 'resume', sessionId: 's' },
+    { ...read, mode: 'collaborate' }, { ...read, mode: 'other' }, { ...read, action: 'execute' },
+    { ...read, readOnly: false }, { ...read, action: 'review', review: { commit: 'HEAD', base: 'main' } },
+    { ...read, action: 'review', review: { commit: '--all' } }]) {
+    assert.equal((await runWorkflow(input, deps)).status, 'failed');
+  }
+  assert.deepEqual(deps.calls, []);
+  const first = await runWorkflow(read, deps);
+  const resume = { ...first.continuation, message: 'Continue' };
+  const write = { ...task, action: 'resume', mode: 'delegate' };
+  const collab = await runWorkflow({ ...task, action: 'execute', mode: 'collaborate' }, mock());
+  for (const input of [{ ...write, resume }, { ...write, resume: { ...resume, taskAction: 'execute' } },
+    { ...task, resume: { ...first.continuation, mode: 'collaborate', taskAction: 'execute', feedback: [finding] } },
+    { ...write, resume: { ...collab.continuation, mode: 'delegate', message: 'go' } },
+    { ...read, resume: { ...first.continuation, ...acceptance } }]) {
+    assert.ok(['blocked', 'failed'].includes((await runWorkflow(input, deps)).status));
+  }
+  assert.equal(deps.calls.length, 1);
+  assert.equal(deps.sdkCalls, 0);
+  assert.equal((await runWorkflow({ ...read, resume: { ...first.continuation, action: 'cancel' } }, deps)).status, 'cancelled');
+  assert.equal((await runWorkflow({ ...read, resume }, deps)).reason, 'stale_continuation');
+  assert.equal(deps.calls.length, 1);
+});
+
+test('delegate checks the actual worktree, session, test outcomes, denials and capacity independently of Gemini', async t => {
+  const { task, cwd, write } = project(t);
+  const read = { mode: 'delegate', action: 'analyze', cwd, goal: task.goal };
+  for (const [extra, status] of [
+    [{ sessionId: null }, 'failed'], [{ readOnly: false }, 'failed'], [{ structuredOutput: {} }, 'failed'],
+    [{ outcome: 'decision_required' }, 'failed'],
+    [{ outcome: 'needs_review', structuredOutput: undefined, lastMessage: JSON.stringify(delegated) }, 'needs_review'],
+    [{ deniedActions: ['edit'] }, 'needs_review'], [{ errors: ['quota exceeded'] }, 'model_at_capacity'],
+    [{ structuredOutput: { ...delegated, checks: [{ command: 'example', exitCode: 1 }] } }, 'failed']
+  ]) {
+    const deps = delegateMock(() => extra);
+    const result = await runWorkflow(read, deps);
+    assert.equal(result.status, status);
+    if (status === 'needs_review') assert.equal(result.message, delegated.message);
+    else assert.equal(result.continuation, undefined);
+    assert.equal(deps.calls.length, 1);
+    assert.equal(deps.sdkCalls, 0);
+  }
+  const first = await runWorkflow(read, delegateMock());
+  write('src/file.txt', 'drift');
+  const request = { ...read, resume: { ...first.continuation, message: 'more' } };
+  const deps = delegateMock();
+  assert.equal((await runWorkflow(request, deps)).reason, 'stale_continuation');
+  assert.deepEqual(deps.calls, []);
+  write('src/file.txt', 'original');
+  const changed = await runWorkflow(read, delegateMock(() => { write('src/file.txt', 'unexpected'); }));
+  assert.equal(changed.reason, 'scope_conflict');
+  assert.deepEqual(changed.changedFiles, ['src/file.txt']);
+  write('src/file.txt', 'original');
+  const conflict = await runWorkflow({ ...task, mode: 'delegate', action: 'execute' },
+    delegateMock(() => { write('user.txt', 'unexpected'); }));
+  assert.equal(conflict.reason, 'scope_conflict');
+  assert.equal(conflict.continuation, undefined);
+});
+
+test('streamed SDK activity and Worker summaries preserve source, order, rounds and privacy', async t => {
+  const { task } = project(t);
+  const deps = mock();
+  const responses = [plan, rework, pass];
+  const ids = [];
+  const secret = 'PRIVATE COMMAND / RESPONSE / TOKEN';
+  deps.codex.startThread = options => {
+    assert.equal(options.sandboxMode, 'read-only');
+    assert.equal(options.approvalPolicy, 'never');
+    assert.equal(options.webSearchMode, 'disabled');
+    const id = 'sdk-stream-' + ids.length;
+    ids.push(id);
+    return { id, run() { assert.fail('Do not replay a stream'); },
+      async runStreamed(prompt, { signal, outputSchema }) {
+        assert.match(prompt, /Never delegate/);
+        assert.ok(signal instanceof AbortSignal);
+        assert.ok(outputSchema.required.includes(responses.length === 3 ? 'steps' : 'findings'));
+        const response = responses.shift();
+        const item = { id: 'tool-1', type: 'command_execution', command: secret };
+        return { events: (async function* () {
+          yield { type: 'item.started', item: { ...item, status: 'in_progress' } };
+          yield { type: 'item.completed', item: { ...item, status: 'completed', aggregated_output: secret } };
+          yield { type: 'item.completed', item: { type: 'reasoning', text: secret } };
+          yield { type: 'item.completed', item: { id: 'tool-2', type: 'mcp_tool_call', arguments: secret } };
+          yield { type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: secret } };
+          yield { type: 'item.completed', item: { type: 'agent_message', phase: 'final_answer', text: JSON.stringify(response) } };
+          yield { type: 'turn.completed', usage: { input_tokens: 42, output_tokens: 13, extra: secret } };
+        })() };
+      } };
+  };
+  deps.worker = (request, { activity }) => {
+    activity({ events: 11, toolCalls: 3, elapsedMs: 12, idleMs: 1, payload: secret, tool: secret, status: secret });
+    return { code: 0, result: { ...completed, usage: { total_tokens: 23, unknown: secret }, toolCalls: 3 } };
+  };
+  const result = await runWorkflow(task, deps);
+  assert.equal(result.status, 'ready_for_acceptance', JSON.stringify(result));
+  assert.deepEqual(result.usage.sdk.map(s => s.threadId), ids);
+  assert.equal(ids.length, 3);
+  const events = deps.events;
+  assert.ok(!JSON.stringify(events).includes(secret));
+  assert.ok(!JSON.stringify(events).includes(task.goal));
+  for (const [index, e] of events.entries()) {
+    assert.equal(e.sequence, index + 1);
+    assert.equal(e.workflowId, result.workflowId);
+    assert.equal(e.timestamp, new Date(e.timestamp).toISOString());
+  }
+  assert.deepEqual(events.filter(e => e.type === 'stage_started' && e.source !== 'workflow')
+    .map(e => [e.source, e.stage, e.round]), [
+    ['codex-sdk', 'plan', 0], ['gemini', 'execute', 1], ['codex-sdk', 'review', 1],
+    ['gemini', 'execute', 2], ['codex-sdk', 'review', 2]
+  ]);
+  const activity = events.filter(e => e.type === 'activity');
+  assert.ok(activity.some(e => e.data.tool === 'command_execution' && e.data.status === 'completed' && e.data.toolCalls === 1));
+  assert.ok(activity.some(e => e.data.tool === 'mcp_tool_call' && e.data.toolCalls === 2));
+  assert.ok(activity.some(e => e.source === 'gemini' && e.round === 2 && e.data.events === 11));
+  const stages = events.filter(e => e.type === 'stage_completed');
+  assert.deepEqual(stages.filter(e => e.stage === 'review').map(e =>
+    [e.data.outcome, e.data.findings, e.data.usage.input_tokens]), [['rework', 1, 42], ['pass', 0, 42]]);
+  assert.equal(stages.find(e => e.source === 'gemini').data.usage.total_tokens, 23);
+  assert.equal(events.find(e => e.type === 'rework_required').data.remaining, 4);
+  assert.equal(events.at(-1).type, 'ready_for_acceptance');
+});
+
+test('incomplete, invalid, cancelled and overloaded SDK streams stop without fallback dispatch', async t => {
+  const { task } = project(t);
+  for (const [kind, status] of [['incomplete', 'failed'], ['invalid', 'failed'], ['error', 'failed'],
+    ['capacity', 'model_at_capacity'], ['abort', 'cancelled']]) {
+    const controller = new AbortController();
+    const deps = mock();
+    deps.codex.startThread = () => ({
+      run() { deps.calls.push('replay'); },
+      async runStreamed(_, { signal }) {
+        return { events: (async function* () {
+          if (kind === 'capacity') yield { type: 'turn.failed', error: { message: '429 quota exceeded' } };
+          if (kind === 'error') yield { type: 'error', message: 'stopped' };
+          if (kind === 'abort') { controller.abort(); assert.equal(signal.aborted, true); }
+          yield { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(kind === 'invalid' ? {} : plan) } };
+          if (kind !== 'incomplete') yield { type: 'turn.completed' };
+        })() };
+      }
+    });
+    const result = await runWorkflow(task, { ...deps, signal: controller.signal });
+    assert.equal(result.status, status);
+    assert.deepEqual(deps.calls, []);
+    assert.equal(deps.events.at(-1).type, status);
+    assert.equal(result.continuation, undefined);
+  }
+});
+
+test('delegate cancellation awaits cleanup and never issues a continuation for late success', async t => {
+  const { task, write } = project(t);
+  const controller = new AbortController();
+  let exited = false;
+  const deps = delegateMock(async (_, signal) => {
+    write('src/file.txt', 'partial');
+    controller.abort();
+    assert.ok(signal.aborted);
+    await new Promise(resolve => setImmediate(resolve));
+    exited = true;
+  });
+  const result = await runWorkflow({ ...task, mode: 'delegate', action: 'execute' }, { ...deps, signal: controller.signal });
+  assert.equal(result.status, 'cancelled');
+  assert.equal(exited, true);
+  assert.equal(result.continuation, undefined);
+  assert.deepEqual(result.changedFiles, ['src/file.txt']);
+  assert.equal(deps.calls.length, 1);
+  assert.equal(deps.sdkCalls, 0);
+  assert.equal(deps.events.at(-1).type, 'cancelled');
+});
+
+test('only the desktop launcher may start production providers and neither child can start a workflow', async t => {
+  const { task } = project(t);
+  const { runGemini: internal } = await import('../../gemini-worker/scripts/run-gemini.mjs');
+  await assert.rejects(internal({}), /Internal Worker/);
+  assert.match((await runWorkflow(task, { progress() {} })).reason, /desktop workflow/);
+  assert.throws(() => runGemini(task, {}), /desktop workflow/);
+  const env = { ...process.env };
+  delete env.CODEX_GEMINI_CHILD;
+  const direct = spawnSync(process.execPath, [cli, '--codex-turn', appThread, randomUUID()], {
+    env, input: '{}', encoding: 'utf8', windowsHide: true
+  });
+  assert.match(JSON.parse(direct.stdout).reason, /desktop.mjs/);
+  assert.equal(JSON.parse(direct.stderr).type, 'failed');
+  const old = process.env.CODEX_GEMINI_CHILD;
+  try {
+    for (const role of ['sdk', 'agy']) {
+      process.env.CODEX_GEMINI_CHILD = role;
+      assert.throws(() => launch({}, task), /Nested workflow/);
+      await assert.rejects(internal({ dryRun: true }), /cannot delegate/);
+      assert.match((await runWorkflow(task, mock())).reason, /Nested workflow/);
+    }
+  } finally {
+    if (old === undefined) delete process.env.CODEX_GEMINI_CHILD;
+    else process.env.CODEX_GEMINI_CHILD = old;
+  }
+});
+
 test('worker bridge passes desktop IDs only as arguments, streams progress and distinguishes exit status', async t => {
   const { task } = project(t);
   const file = path.join(task.cwd, 'mock worker.mjs');
@@ -622,7 +918,7 @@ test('Windows interrupt reaches a real SDK with a dummy executable and a bound W
   function begin(mode) {
     const turn = randomUUID();
     const w = start({ ...profile, AGY_BIN: exe, FIXTURE: mode, NODE_OPTIONS: '--import=' + pathToFileURL(preload).href }, {
-      args: ['--codex-turn', thread, turn],
+      args: ['--desktop', '--codex-turn', thread, turn],
       request: { mode: undefined, prompt: undefined, ...task }
     });
     return { w, turn };

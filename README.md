@@ -18,14 +18,15 @@ skills/                         九个技能的入口、说明和界面元数据
     references/
     tests/                      参数构建与 JSONL 解析测试
   codex-gemini-workflow/
-    scripts/workflow.mjs        本地 JSON 入口、取消和桌面续接
+    scripts/desktop.mjs         统一启动、事件等待、取消和最终结果
+    scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
+    scripts/events.mjs          三类事件、统计字段及唤醒规则
     scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
     scripts/nodes.mjs           规划、实现、实际差异检查、审查及验收准备
     references/
     tests/                      临时 Git 工程与模拟模型测试
   gemini-worker/                工作流内部组件，不安装为独立技能
     scripts/run-gemini.mjs      本地无头调用 Antigravity CLI（agy）的执行包装脚本（默认跟随 agy 模型，屏蔽递归委托与桌面噪音）
-    references/
     tests/                      参数构建、守卫与中断测试
   audit-refactor-project/
   code-analysis/
@@ -95,11 +96,17 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 `claude-web` 使用随附的 `scripts/vnc.cjs` 操作现有 noVNC 桌面，需要 Node.js 22+ 和 Chrome/Edge/Chromium，无需额外 npm 包。
 
-### Codex 与 Gemini 协作实现
+### Gemini 委托与协作
 
-Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文件把 LangGraph.js、Zod、Codex SDK 和平台 CLI 安装到 Skill 自己的 `node_modules`，检查包版本、二进制文件和模块导入。无需修改业务工程或配置 LangSmith。升级时自动移除指向本仓库的旧 `gemini-worker` 链接，保留个人目录。底层 [runGemini 模块](skills/gemini-worker/scripts/run-gemini.mjs)仍可独立调用，桌面端只有一个 `@gemini` 入口。
+Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文件把 LangGraph.js、Zod、Codex SDK 和平台 CLI 安装到 Skill 自己的 `node_modules`，检查包版本、二进制文件和模块导入。无需修改业务工程或配置 LangSmith。升级时自动移除指向本仓库的旧 `gemini-worker` 链接，保留个人目录。桌面端只有一个公开入口 `@gemini`，统一经 `desktop.mjs → workflow.mjs → LangGraph.js` 调用内部 Worker。禁止直接运行 AGY、执行或导入底层 Worker、另写脚本绕开工作流。
 
-[协作流程](docs/codex-gemini-workflow-plan.md)采用 LangGraph.js 的 Evaluator-Optimizer 模式。Codex SDK 只读规划，Gemini 实现、自审和测试，SDK 在新线程中独立检查实际差异。只有明确的返工意见才自动回到原 Gemini 会话，最多五轮。未决问题、人工复核和最终验收交回桌面端，脚本返回 JSON 并退出。需要续接时按[桌面用法](skills/codex-gemini-workflow/references/usage.md#续接和验收)带回原任务和临时目录中的一次性检查点。没有工作流数据库或常驻服务。安装器不会启用或信任[可选验收守卫](skills/codex-gemini-workflow/references/usage.md#验收守卫)。
+| 用户任务 | 路径与责任 |
+| --- | --- |
+| 点评、审查提交、分析项目、给方案 | `delegate/review` 或 `delegate/analyze`，Gemini 只读回答。 |
+| 明确全权委托实现、Codex 只传话 | `delegate/execute`，Gemini 在授权范围内自行设计、实现、自审、测试和修复。桌面如实转达问题和结果。无 SDK 调用、自动返工或独立质量验收。 |
+| 一般实现或修复 | `collaborate/execute`，SDK 只读规划，Gemini 实现和测试，每轮由新 SDK 线程独立审查。仅明确返工才自动续接，累计最多五轮，桌面独立验收。 |
+
+单独提及 Gemini 不触发执行。按[桌面用法](skills/codex-gemini-workflow/references/usage.md)传入授权，使用 `run.waitForEvent()` 长等待重要事件，`run.finished` 取得结果。普通活动只更新快照。两种模式共用 Git 指纹、会话检查和取消机制。显式续接须保留原任务、权限、模式和一次性检查点。详见[流程图与验证范围](docs/codex-gemini-workflow-plan.md)。没有工作流数据库或常驻服务。安装器不会启用或信任[可选验收守卫](skills/codex-gemini-workflow/references/usage.md#验收守卫)。
 
 ### Windows 停止联动
 
@@ -149,7 +156,7 @@ node --test tests/install_test.mjs
 node --test tests/worker_install_test.mjs
 
 # 协作流程与桌面验收，Windows 进程测试需先安装锁定依赖，不调用真实模型
-node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/gemini-worker/tests/guard_test.mjs
+node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs skills/gemini-worker/tests/guard_test.mjs
 
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
 node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/interrupt_test.mjs

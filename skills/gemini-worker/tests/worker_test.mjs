@@ -209,7 +209,7 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
   }
 });
 
-test('read-only modes allow direct Git commands and instruct Gemini to use them only for inspection', () => {
+test('read-only modes limit automatic grants to Git inspection and instruct Gemini to use them only for inspection', () => {
   for (const mode of ['analyze', 'review', 'resume']) {
     const { args, stdinPrompt } = buildGeminiInvocation({
       mode, prompt: 'Find the common ancestor.',
@@ -219,12 +219,15 @@ test('read-only modes allow direct Git commands and instruct Gemini to use them 
     assert.match(stdinPrompt, /Run each Git command directly/, mode);
     const { permissions } = JSON.parse(args[args.indexOf('--settings') + 1]);
     assert.ok(permissions.deny.includes('write_file(*)'), mode);
+    assert.ok(permissions.deny.includes('edit_file(*)'));
+    const denied = permissions.deny.find(r => r.includes('ext-diff'));
+    assert.match('git diff --output=x', new RegExp(denied.slice('command(regex:'.length, -1)));
     const [rule] = permissions.allow;
     const git = new RegExp(rule.slice('command(regex:'.length, -1));
-    for (const command of ['git merge-base main HEAD', 'git --no-pager log', 'git blame file', 'git merge main']) {
+    for (const command of ['git merge-base main HEAD', 'git --no-pager log', 'git blame file', 'git show HEAD']) {
       assert.match(command, git, mode);
     }
-    for (const command of ['gitk', 'cmd /c git status', 'git status && echo done', 'git status > out']) {
+    for (const command of ['gitk', 'git merge main', 'git add .', 'git reset', 'cmd /c git status', 'git status && echo done', 'git status > out']) {
       assert.doesNotMatch(command, git, mode);
     }
   }
@@ -283,6 +286,7 @@ test('parseStreamJsonOutput extracts conversation_id, response, usage, structure
 
   const parsed = parseStreamJsonOutput(sample);
   assert.equal(parsed.sessionId, 'cid-123');
+  assert.equal(parsed.toolCalls, 1);
   assert.equal(parsed.status, 'SUCCESS');
   assert.equal(parsed.lastMessage, '{"ok":true}');
   assert.deepEqual(parsed.structuredOutput, { ok: true });

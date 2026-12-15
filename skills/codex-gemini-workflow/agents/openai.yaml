@@ -1,4 +1,4 @@
 interface:
   display_name: "Gemini"
-  short_description: "Plan with Codex, implement with Gemini, review each round"
-  default_prompt: "Use $codex-gemini-workflow to plan, implement with Gemini, review each round and verify the result in Codex App."
+  short_description: "Delegate analysis and reviews or collaborate on code"
+  default_prompt: "Use $codex-gemini-workflow to route my task to Gemini with the requested mode and permissions."

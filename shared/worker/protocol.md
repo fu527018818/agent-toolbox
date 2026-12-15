@@ -1,6 +1,16 @@
 # Lead and worker protocol
 
-The lead owns communication, decisions and acceptance. The worker owns investigation, implementation, testing and self-review. Use the role mapping in the active skill.
+Use the role mapping in the active skill. In collaboration the lead owns communication, decisions and acceptance. The worker owns investigation, implementation, testing and self-review.
+
+## Gemini in Codex App
+
+All Gemini tasks use [@gemini](../../skills/codex-gemini-workflow/SKILL.md) through [desktop.mjs](../../skills/codex-gemini-workflow/references/usage.md) and workflow.mjs. Only the desktop lead launches the workflow. Never invoke AGY, run or import the internal Gemini Worker directly, or script another entry point. SDK and Gemini children cannot delegate. A mention or discussion alone grants no authority.
+
+- In `delegate`, relay the original task, authorized scope, progress, questions, replies and final answer. Gemini decides how to investigate and solve the task within scope. Analysis and review are read-only. Implementation requires explicit write authorization, a baseline and allowed paths. Do not plan, independently review, rerun tests, request repairs or attest to Gemini's results. Keep the programmatic authorization, workspace, session and cancellation checks. Relay requests for additional authority to the user.
+- In `collaborate`, apply the lead responsibilities below. The graph owns planning, implementation, independent review and the five-round repair loop. The desktop alone accepts the work.
+- In either mode, wait for important events with `run.waitForEvent()` on the existing run. Use `run.finished` for the final result. Preserve the original task and single-use continuation. Never turn a read-only follow-up into a write. Do not automatically retry a cancelled or uncertain write.
+
+The remaining sections describe collaborative roles and internal wrapper behavior. Public Gemini requests always follow the desktop protocol.
 
 ## Before delegating
 
@@ -29,7 +39,7 @@ Resolve material product, architecture, public API, dependency and scope choices
 
 Give the worker the goal and observable acceptance criteria, allowed files and exclusions, settled decisions and evidence, expected checks, and what to report or escalate. Let it choose local implementation details. Require changed paths, commands with exit codes, self-check findings and blockers.
 
-Use the exact session ID for follow-up. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
+The workflow carries the exact session ID for Gemini follow-up. Use the exact session ID for other workers. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
 
 Run serially by default. Use at most two concurrent workers of the same provider for independent read-only work or edits in separate worktrees. Never edit overlapping files in parallel. A busy worker slot calls for waiting, not a model switch.
 
@@ -42,7 +52,7 @@ For long runs use `progress: true`, check activity and inspect actual work at mi
 - On repeated capacity, quota or rate-limit errors, stop further worker launches and inform the user. Do not silently switch models or keep retrying. Continue independent work within authorization.
 - Report the outcome, meaningful changes, verification and remaining limitations. For consequential decisions, summarize the deciding evidence and the trade-off the user should know about. Omit raw tool chatter and abandoned attempts.
 
-## Common wrapper behavior
+## Internal wrapper behavior
 
 - Supply a UTF-8 JSON object via stdin. Use an absolute `cwd` and a concrete `prompt`. For `review`, the prompt is optional focus text. Choose exactly one target or omit it for staged and unstaged changes.
 - A successful persisted run remembers its access mode per provider, working directory and session. The system temporary directory holds hashed writable markers, without prompts or session text. A cache miss, changed directory or older session defaults to read-only. Pass `readOnly: true` to narrow access or `false` to continue authorized edits.

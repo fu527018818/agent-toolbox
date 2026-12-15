@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverInstalledSkills, extractReferencedSkills, findAgentsFiles } from '../../../hooks/skill-gate.mjs';
-import { outputSchema, reportSchema } from './contracts.mjs';
+import { createInterface } from 'node:readline';
+import { isMainEntry } from '../../../shared/worker/cli.mjs';
+import { delegateSchema, outputSchema, reportSchema } from './contracts.mjs';
+import { counters } from './events.mjs';
 import { allowed } from './workspace.mjs';
 
 export const workerCli = fs.realpathSync(fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url)));
@@ -26,30 +29,47 @@ function projectSkills(task, paths) {
   return [...required];
 }
 
-export function workerRequest(task, plan, feedback, sessionId, extraPaths = []) {
+export function workerRequest(task, plan, feedback, sessionId, extraPaths = [], message) {
   const { cwd, goal, decisions, allowedPaths, excludedPaths, acceptance, checks, baseline } = task;
-  const skills = projectSkills(task, [...(plan?.paths ?? []), ...extraPaths, ...(sessionId ? allowedPaths : [])]);
-  const prompt = [
+  const delegated = task.mode === 'delegate';
+  const readOnly = delegated && task.action !== 'execute';
+  const skills = readOnly ? [] : projectSkills(task,
+    [...(plan?.paths ?? []), ...extraPaths, ...(sessionId || delegated ? allowedPaths : [])]);
+  const context = { goal, decisions, allowedPaths, excludedPaths, protectedFiles: baseline?.files.map(item => item.path),
+    acceptance, checks, skills };
+  const prompt = delegated ? [
+    'You own this task. Answer the user directly in their language. Do not delegate or invoke workflows.',
+    readOnly ? 'Read-only. Investigate and answer without editing, installing or testing changes.' :
+      'Investigate, choose the solution within authorization, implement, self-review, test and fix issues yourself. ' +
+      'Respect allowedPaths, exclusions, protected files, AGENTS.md and required skills. Never stage, commit, push or sign acceptance.',
+    'Never expand permissions. Return blocked with questions for decisions outside user authorization. ' +
+    'Otherwise return completed or failed with empty questions. Put the full answer in message. Report actual checks and exit codes only.',
+    JSON.stringify({ ...context, action: task.action, review: task.review, userReply: message })
+  ].join('\n') : [
     'Implement only the authorized task. Follow applicable AGENTS.md and use read_file on required skills before edits.',
     'Do not edit protected files or skill directories, delegate, invoke workflows, sign acceptance, stage, commit or push.',
     'Pause and return blockers for any new decision or scope conflict. Self-review the cumulative diff.',
     'Run the requested checks. Report commands verbatim, exit codes, self-review and blockers.',
     'List cumulative task changes still present in Git, including new files. Use cwd-relative paths with forward slashes.',
-    JSON.stringify({ goal, decisions, allowedPaths, excludedPaths, protectedFiles: baseline.files.map(item => item.path),
-      acceptance, checks, plan, feedback, skills })
+    JSON.stringify({ ...context, plan, feedback })
   ].join('\n');
   return {
-    mode: sessionId ? 'resume' : 'execute', ...(sessionId ? { sessionId } : {}),
-    cwd, prompt, progress: true, readOnly: false, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
+    workflowMode: task.mode ?? 'collaborate', taskAction: task.action ?? 'execute',
+    mode: sessionId ? 'resume' : task.action ?? 'execute', ...(sessionId ? { sessionId } : {}),
+    ...(task.review && !sessionId ? { review: task.review } : {}),
+    cwd, workspaceRoot: baseline?.root, prompt, progress: true, readOnly, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
     denyRules: ['command(regex:.*workflow\\.mjs.*)', 'command(regex:.*accept\\.mjs.*)'],
-    outputSchema: JSON.stringify(outputSchema(reportSchema))
+    outputSchema: JSON.stringify(outputSchema(delegated ? delegateSchema : reportSchema))
   };
 }
 
 // Always wait for close, including on abort and broken stdin. The bound Worker
 // owns its descendants, so killing this one process closes its private job.
-export function runGemini(request, { threadId, turnId, signal, stderr = process.stderr }, cli = workerCli) {
+export function runGemini(request, { threadId, turnId, signal, activity, stderr }, cli = workerCli) {
   if (process.env.CODEX_GEMINI_CHILD) throw new Error('Workflow children cannot delegate.');
+  if (cli === workerCli && !isMainEntry(new URL('./workflow.mjs', import.meta.url).href)) {
+    throw new Error('Use the desktop workflow to start Gemini.');
+  }
   signal.throwIfAborted();
   const child = spawn(process.execPath, [cli, '--codex-turn', threadId, turnId], {
     cwd: request.cwd, windowsHide: true, stdio: 'pipe', env: { ...process.env, CODEX_GEMINI_CHILD: 'worker' }
@@ -59,10 +79,19 @@ export function runGemini(request, { threadId, turnId, signal, stderr = process.
     const cancel = () => child.kill();
     signal.addEventListener('abort', cancel, { once: true });
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
-    child.stderr.pipe(stderr, { end: false });
+    const lines = createInterface({ input: child.stderr });
+    lines.on('line', line => {
+      if (!activity) return stderr?.write(line + '\n');
+      let value;
+      try { value = JSON.parse(line); } catch { return; }
+      if (value?.provider === 'gemini' && !signal.aborted) activity(counters(value));
+    });
+    lines.on('error', cause => { error ??= cause; cancel(); });
     child.on('error', cause => { error = cause; });
-    child.stdin.on('error', cause => { error ??= cause; });
+    child.stdout.on('error', cause => { error ??= cause; cancel(); });
+    child.stdin.on('error', cause => { error ??= cause; cancel(); });
     child.once('close', code => {
+      lines.close();
       signal.removeEventListener('abort', cancel);
       if (signal.aborted) return reject(signal.reason);
       if (error) return reject(error);

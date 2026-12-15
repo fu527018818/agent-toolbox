@@ -1,40 +1,49 @@
-# Codex 与 Gemini 协作工作流实现计划
+# Codex 与 Gemini 工作流设计与验证
 
 **状态**　已用 LangGraph.js 重构，见[桌面启动与验收](../skills/codex-gemini-workflow/references/usage.md)。本轮验证限于模拟模型、隔离安装和 Windows 进程测试，尚未进行真实模型联调。现有 Worker 的权限、会话和结果语义以[协作协议](../shared/worker/protocol.md)和 [工作流用法](../skills/codex-gemini-workflow/references/usage.md)为准。
 
 ## 1. 从桌面端发起一次任务
 
-用户在 Codex App 里授权协作并给出任务。桌面端 Codex 通过 Skill 启动一个本地 Node.js 脚本。脚本用 LangGraph.js 的 Evaluator-Optimizer 模式调度现有模型封装。Gemini 实现和返工，Codex SDK 独立评估。正常返工在同一进程内连续运行。需要桌面端介入时返回一份 JSON 并退出。
+唯一用户入口是 `@gemini`。桌面主会话按任务意图选择模式，脚本用严格的 Zod 请求校验和 LangGraph 条件边路由。两条路径复用同一份图、执行与结果检查节点、工作区检查和进程管理。
 
 ```mermaid
 flowchart TD
-  S([START]) --> B[baseline 核对授权和 Git 基线]
-  B --> P[plan 只读规划]
-  P --> X[execute 实现或同会话返工]
-  X --> I[inspect 核对 Worker 和实际差异]
-  I --> R[review 新建只读线程审查]
+  U["@gemini · Codex App 主会话"] --> L["desktop.mjs · launch"]
+  L -->|当前 App 回合和 stdin JSON| W["workflow.mjs · 校验请求与回合"]
+  W -->|首次| B["START → baseline · Git 指纹和权限"]
+  W -->|续接| C["检查原任务、权限、会话、工作区、轮次并消费凭据"]
+  C -->|Command| H{"恢复对应 interrupt 节点"}
+  B -->|delegate| X["execute · 内部 Gemini Worker"]
+  B -->|collaborate| P["plan · SDK 新建只读会话"]
+  P -->|ready| X
+  X --> I["inspect · 会话、结果和实际变更"]
+  I -->|delegate 完成、提问或需核实| F["followup · 返回 Gemini 答复或问题"]
+  I -->|collaborate 正常| R["review · SDK 新建只读会话"]
   R -->|rework 且还有轮次| X
-  R -->|pass| V[verify 校验覆盖范围、检查和证据]
-  V -->|完整| A[acceptance 等待桌面验收]
-  A -->|桌面发现遗漏且还有轮次| X
-  A -->|桌面明确签收| E([END])
-  P & I & R -->|有待决问题| D[decision 等待桌面决策]
-  D -->|尚未写入| P
-  D -->|已有写入且附具体反馈| X
-  I -->|needs_review| N[等待桌面复核]
-  N -->|带反馈继续| X
-  B & P & X & I & R & V -->|冲突、失败、耗尽或取消| T([停止并保留现场])
+  R -->|pass| V["verify · 检查覆盖范围和证据"]
+  V -->|完整| A["acceptance · 等待桌面独立验收"]
+  P & I & R -->|协作决策或拒绝项| D["decision 或 needs_review"]
+  F & A & D -->|interrupt · 一次性凭据| O["stdout 最终 JSON 并退出"]
+  H -->|规划前的决定| P
+  H -->|委托回复或有余量的协作反馈| X
+  H -->|验收或取消| E([END])
+  B & P & X & I & R & V -->|冲突、失败、耗尽或取消| E
+  E --> O
+  W -.->|stderr 结构化事件| Q["desktop · 事件队列和进度快照"]
+  Q -->|waitForEvent| U
+  O -->|finished| U
+  L -.->|IPC cancel| W
 ```
 
-| 角色 | 负责的决定与动作 |
+| 组件 | 职责 |
 | --- | --- |
-| 桌面端 Codex | 理解用户需求，确定架构、写入边界和验收标准，解决争议并作最终验收。 |
-| LangGraph.js | 管理图状态、节点调度、条件边、返工循环和人工暂停点。 |
-| 工作区检查 | 对比 HEAD、索引和文件哈希，识别受保护路径及越界修改。 |
-| Codex SDK | 只读分析项目，独立检查每轮代码和测试证据，给出结构化判断。 |
-| Gemini | 在批准范围内完成代码和测试修改、自审、验证及返工。 |
+| 桌面端 Codex | 识别意图、确认授权、转达进度与问题。仅在协作模式确定方案、独立复核并最终验收。 |
+| LangGraph.js | 用同一张 StateGraph 管理状态、节点、条件分支、返工循环、暂停和显式恢复。 |
+| 工作区检查 | 对比 HEAD、分支、索引和文件哈希，识别受保护路径及越界修改。 |
+| Codex SDK | 仅用于协作。只读规划，独立检查各轮实际差异和测试证据，给出结构化判断。 |
+| Gemini | 委托时自行调查和决策，授权写入时实现、自审、测试和自修。协作时按计划执行及返工。 |
 
-桌面端只有一个 `@gemini` 协作入口。可选 Stop Hook 只检查验收状态。图不签收、不自动提交或推送，不启动常驻服务。模型仍通过原 SDK 和 AGY 的本机认证调用。
+仅 `desktop.mjs` 是公开启动接口。工作流检查启动标记和回合，Worker 检查调用角色、操作和读写权限，子会话禁止递归。不直接调用 AGY、运行或导入内部 Worker，也不另写入口。模块和环境变量只防误用，不能隔离同权限的本机代码。模型沿用原认证和计费方式。图不签收、不自动提交或推送，不启动常驻服务。
 
 ## 2. 文件与调用接口
 
@@ -49,14 +58,15 @@ flowchart TD
 | `scripts/checkpoints.mjs` | 从 MemorySaver 提取已暂停的检查点，校验一次性续接凭据，恢复到新进程。 |
 | `scripts/workspace.mjs` | 保存基线指纹，比较实际累计差异，检查修改边界。 |
 | `scripts/codex.mjs` | 封装 SDK 的只读规划和独立审查，解析结构化结果。 |
-| `scripts/gemini.mjs` | 用子进程调用已有 CLI，处理输入、输出和退出状态。 |
+| `scripts/gemini.mjs` | 构造只读或可写 Worker 请求，处理输入、输出和退出状态。 |
+| `scripts/events.mjs` | 统一事件结构，筛选统计字段，定义终态和唤醒条件。 |
 | `tests/`、`package.json` 和锁文件 | 用模拟调用验证流程，固定 SDK 版本，使依赖独立于业务工程。 |
 
-**桌面端 → 脚本**　只对已授权的协作实现任务启动。普通提问、只读分析和仅写计划的请求不触发实现。通过 stdin 传入绝对工作目录、用户目标、已定决策、允许修改的范围、排除项、验收条件和验证命令。桌面端启动器从当前请求元数据取得真实的 `thread_id`、`turn_id`，通过参数传给脚本。脚本子进程不能假设自己能访问桌面端的 `nodeRepl` 对象。
+**桌面端 → 脚本**　`mode` 指定 `delegate` 或 `collaborate`。`action` 为 `analyze`、`review`、`execute` 或 `resume`。只读委托只需绝对工作目录和用户目标，还可指定点评对象。写入必需 `authorized: true`、原始基线和非空允许范围。协作还需已定决策、排除项、验收条件和验证命令。桌面端启动器从当前请求元数据取得真实的 `thread_id`、`turn_id`，通过参数传给脚本。脚本子进程不能假设自己能访问桌面端的 `nodeRepl` 对象。
 
-**脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。调用 `thread.run(prompt, { outputSchema, signal })` 并解析 `finalResponse`。每次审查都开新会话，明确传入原始任务、验收标准、工作区基线、当轮结果和上轮未解决的问题。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
+**脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。通过 [thread.runStreamed](https://github.com/openai/codex/blob/main/sdk/typescript/src/thread.ts) 传入 `outputSchema` 和 `signal`，消费真实活动，要求完整的 `turn.completed` 和最终结构化消息。仅无流式方法的适配器沿用 `run()`，流式异常不回退重发。每次审查都开新会话，明确传入原始任务、验收标准、工作区基线、当轮结果和上轮未解决的问题。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
 
-**脚本 → Gemini**　直接用 `spawn(process.execPath, [cli, "--codex-turn", threadId, turnId], { cwd, windowsHide: true, stdio: "pipe" })` 启动 [run-gemini.mjs](../skills/gemini-worker/scripts/run-gemini.mjs)。`cli` 从工具箱真实目录解析为绝对路径。每次请求单独启动进程，用 UTF-8 JSON 经 stdin/stdout 交互，stderr 转发进度。进程退出后同时检查退出码、`outcome`、错误和拒绝项。复用 Worker 的技能发现、Skill Gate、权限和进程回收机制。
+**脚本 → Gemini**　工作流内部解析 [Worker](../skills/gemini-worker/scripts/run-gemini.mjs) 真实路径。每次请求单独启动进程，用 UTF-8 JSON 经 stdin/stdout 交互，stderr 转发进度。进程退出后同时检查退出码、`outcome`、错误和拒绝项。复用 Worker 的技能发现、Skill Gate、权限和进程回收机制。
 
 | 标识 | 使用范围 |
 | --- | --- |
@@ -66,9 +76,17 @@ flowchart TD
 | SDK 线程 ID | 区分规划和各轮审查。由 SDK 管理。 |
 | Gemini `sessionId` | 续接当前任务的实现上下文。只使用实际返回的 ID，保持同一工作目录。 |
 
-## 3. 规划、执行与审查
+## 3. 两种执行路径
 
-每个任务先做一次基线检查和规划。每轮包含一次 Gemini 写入请求和随后的独立审查。返工从第 3 步继续。
+### 全权委托
+
+`delegate` 由基线节点直接进入共享的执行节点，按原任务调用分析、点评或授权实现。只读任务在工作区内自动取得 Git 指纹，禁止编辑，完成时核对实际差异。写入与协作使用相同的保护路径、Skill Gate 和实际差异检查。Gemini 的答复必须符合 `{status, message, questions, checks}`。程序检查会话、退出状态、拒绝项、测试退出码和工作区。结果归属于 Gemini，桌面只转达，不执行质量复验或签收。
+
+每次启动只能派发一次委托。完成返回 `completed` 和可选追问凭据，提问返回 `blocked/decision_required`，需要核实的拒绝项返回 `needs_review`。这些结果在无副作用的 `followup` 节点保留续接位置，进程退出。收到用户回复时，用原任务、顶层 `action: "resume"` 和 `resume: { ...result.continuation, message: userReply }` 恢复。既不创建 SDK 线程，也不自动返工。委托计数表示明确发起的调用次数，五轮限制只约束协作。
+
+### 协作开发
+
+协作采用 Evaluator-Optimizer 模式。每个任务先做一次基线检查和规划。每轮包含一次 Gemini 写入请求和随后的独立审查。返工从第 3 步继续。
 
 1. **记录起点。** 桌面端检查项目规则、Git 状态、暂存及未暂存差异和未跟踪文件。在当前任务中保留区分已有改动与本任务改动所需的最少基线，随任务传给脚本。若同一文件的修改无法可靠区分，先确认范围，保护原有工作。
 2. **规划。** SDK 返回 `ready` 和可执行步骤，或 `blocked` 和待决问题。涉及未授权的架构、公开 API、依赖或范围变动时，先交回桌面端决策。只有已明确授权且计划在范围内才进入写入。
@@ -82,20 +100,20 @@ flowchart TD
 | `rework` | 文件位置、可复现问题、预期行为和复验方法 | 将具体反馈发回同一 Gemini 会话，随后重新审查。 |
 | `blocked` | 需要决定的问题、理由和影响范围 | 停止写入，交回桌面端。 |
 
-以下示例展示脚本如何将审查意见交回 Gemini。实际调用时，`cwd` 和 `sessionId` 分别取自原任务和首次执行结果。脚本将已批准的范围、验收标准和本轮反馈放入 `prompt`。
+原会话返工使用 `resume: { ...result.continuation, feedback }`。反馈中的 `location`、`problem`、`expected` 和 `verify` 均为必填项。决策、签收和取消分别通过嵌套的 `resume.action` 指定 `decide`、`accept` 或 `cancel`。详见[桌面请求示例](../skills/codex-gemini-workflow/references/usage.md)。
 
-```json
-{
-  "mode": "resume",
-  "cwd": "D:/code/example",
-  "sessionId": "<首次执行返回的会话 ID>",
-  "readOnly": false,
-  "progress": true,
-  "prompt": "仅修改 src/parser.ts 及对应测试。按原要求保留空值和重复键。当前 parse('a=&a=2') 丢掉首个空值，请修复并补充回归用例，复跑解析器测试并报告退出码。"
-}
-```
+## 4. 事件、停止与验收
 
-## 4. 停止与验收
+`workflow.mjs` 通过 stderr 发送逐行 JSON，固定字段为 `workflowId, sequence, source, type, stage, round, timestamp, data`。每次进程启动从 1 编号，续接保留工作流 ID。每次调用的最终结果单独经 stdout 输出。
+
+| 来源 | 实际数据 |
+| --- | --- |
+| `workflow` | 启动、基线、节点阶段、终态、文件数和未决项数。 |
+| `codex-sdk` | 只读规划与审查，真实工具类型和去重调用数、命令状态、耗时和空闲时长、审查结论、发现数量及可用 token 计数。 |
+| `gemini` | 本次操作与只读标记、轮次、活动统计、实际工具步骤数、用量及执行结果。检查摘要区分 Git 累计文件数和 Gemini 报告的检查数及失败数。 |
+
+事件只传固定标签和筛选过的统计，不转发推理、工具正文、命令参数、源码或原始对话。桌面端用 Promise 等待重要阶段、检查、返工或终态，普通活动只更新快照。单个等待者、最多 64 条待消费事件，按序去重。终态在子进程关闭后交付一次。等待到期返回 `wait_timeout`，复用原对象继续等。退出异常、管道断开和取消均有清理路径。该机制不依赖外部服务，也无法保证唤醒已结束的 App 对话。
+
 
 | 情况 | 处理 |
 | --- | --- |
@@ -109,15 +127,17 @@ flowchart TD
 
 桌面端 Codex 收到 `ready_for_acceptance` 后，独立检查当前实际差异和关键验证结果。若发现遗漏且还有剩余轮次，桌面端把原任务、基线、已用轮次、原 `sessionId` 和具体反馈传回脚本，从执行步骤续接。后续改动须重新审查。只有桌面端可以确认验收。
 
-[协作守卫](../skills/codex-gemini-workflow/references/usage.md#验收守卫)提供 `accept.mjs` 和一次结束纠偏。启用后，由桌面端对最新一轮写入提交实际差异和检查证据。后续写入使旧验收失效。脚本不得自动签收、代填证据或把阻塞记为通过。未启用守卫时也保留桌面端验收步骤。
+[协作守卫](../skills/codex-gemini-workflow/references/usage.md#验收守卫)通过 `desktop.mjs` 的 `recordDecision()` 登记证据并提供一次结束纠偏。启用后，由桌面端对最新一轮写入提交实际差异和检查证据。守卫分别记录两种模式，同一工作区后续写入使旧验收失效。委托写入不要求协作审查或签收，只读任务不产生写入记录。脚本不得自动签收、代填证据或把阻塞记为通过。未启用守卫时也保留桌面端验收步骤。
 
 ## 5. 状态、暂停和续接
 
-- `StateSchema` 在进程内管理任务及原始基线、计划、反馈、Worker 结果、实际变更、审查、证据、用量及停止状态。使用 `UntrackedValue` 让自由文本仅在内存中存在。图的递归上限为每次调用 40 步，业务上限为跨进程累计 5 轮，两者独立。
-- `decision`、`needs_review` 和 `acceptance` 只调用 `interrupt` 并解释桌面答复。写入、审查和等待分别执行。正常返工不落盘。显式暂停时只把当前 LangGraph 检查点、待处理的中断和关联标识写入用户临时目录。业务状态仅保存轮数、Gemini 会话 ID 和工作区摘要。没有工作流数据库、完整历史、源文件或凭据。
-- 桌面端保留原任务、基线、每次返回的报告和最新凭据。带决策或具体反馈启动新进程时，检查原任务及授权、App 线程、此前中断、守卫、工作区、轮数和会话。通过后先原子删除凭据文件，再用相同 workflowId 和 `Command({ resume })` 恢复。只有一个竞争进程能进入图。新决策追加到任务的 decisions，后续续接沿用累计决策。
+- `StateSchema` 在进程内管理任务及原始基线、计划、反馈、Worker 结果、实际变更、审查、证据、用量及停止状态。使用 `UntrackedValue` 让自由文本仅在内存中存在。图的递归上限为每次调用 40 步，协作业务上限为跨进程累计 5 轮，两者独立。
+- `followup`、`decision`、`needs_review` 和 `acceptance` 只调用 `interrupt` 并解释桌面答复。写入、审查和等待分别执行。正常返工不落盘。MemorySaver 维护进程内检查点。暂停或保留委托追问位置时只把当前 LangGraph 检查点、待处理的中断和关联标识写入用户临时目录。业务状态仅保存轮数、Gemini 会话 ID 和工作区摘要。没有工作流数据库、完整历史、源文件或凭据。
+- 桌面端保留原任务、基线、每次返回的报告和最新凭据。带决策或具体反馈启动新进程时，检查原任务、模式、读写权限、授权范围、App 线程、此前中断、守卫、工作区、轮数和会话。通过后先原子删除凭据文件，再用相同 workflowId 和 `Command({ resume })` 恢复。只有一个竞争进程能进入图。新决策追加到任务的 decisions，后续续接沿用累计决策。
 - 第五轮通过仅允许桌面验收或取消。技术阻塞在写入前可补充决策重新规划，已有写入后还须附具体修正反馈。额度、未知写入结果、越界、证据缺口和取消均不颁发返工凭据。临时文件丢失或进程异常退出时交回桌面检查，禁止自动重放。取消信号同时交给图、SDK 和 Worker，等待在途操作清理，Windows 私有 Job Object 负责回收进程树。
-- 桌面端独立复验后可明确提交 `action: "accept"` 结束图。守卫启用时先通过 `accept.mjs` 登记，图只核对最新写入及证据摘要。未启用时仍须提供桌面取得的实际差异和验证说明。详细格式见[续接和验收](../skills/codex-gemini-workflow/references/usage.md#续接和验收)。
+- 协作时桌面端独立复验后可明确提交 `resume.action: "accept"` 结束图。守卫启用时先通过 `recordDecision()` 登记，图只核对最新写入及证据摘要。未启用时仍须提供桌面取得的实际差异和验证说明。详细格式见[续接和验收](../skills/codex-gemini-workflow/references/usage.md#续接和验收)。
+
+进度事件独立于检查点，不写入续接文件。`sessionId` 仅关联 Gemini 会话，不能单独作为续接凭证。
 
 ## 6. 验证范围
 
@@ -128,13 +148,15 @@ flowchart TD
 | 3 | 加入同会话返工、停止分支和回合级取消 | 验证返工后通过、末轮通过、轮次耗尽、缺失 ID、拒绝、异常和额度受限。分别在规划、写入、两轮之间和审查时取消，确认没有后续调用，也不影响其他任务。 |
 | 4 | 对接桌面验收，补齐用法与回归测试 | 覆盖守卫开关、旧验收失效、桌面复核发现问题和重新验收。确认 SDK 子会话不会重复触发工作流。 |
 | 5 | 使用隔离进程测试暂停与续接 | 覆盖技术决策、并发消费、工作区漂移、检查点隐私、异常退出后禁止重放、第五轮签收及取消。 |
+| 6 | 统一入口与委托 | 分析、提交点评、全权实现和追问均为零 SDK 调用，拒绝跨模式或权限升级，守卫不要求委托签收。 |
+| 7 | 流式事件和等待 | 验证来源、轮次、脱敏、队列边界、等待到期、取消、异常进程及管道清理。 |
 
 **优先验证的集成风险**　现有 Worker 负责自身进程及其子进程。模拟提供方配合真实 SDK 和 Windows 子进程验证 AbortSignal、IPC、回合中断及子孙进程清理。真实桌面按钮和模型返回仍须单独验证。
 
 **本地回归验证**　在工具箱根目录执行。新增测试默认用模拟 SDK、模拟 Worker 和系统临时目录中的 Git 工程，不消耗模型额度。
 
 ```cmd
-node --test skills/codex-gemini-workflow/tests/workflow_test.mjs
+node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs
 node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/gemini-worker/tests/worker_test.mjs
 node --test skills/gemini-worker/tests/guard_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
 node --test tests/install_test.mjs tests/worker_install_test.mjs

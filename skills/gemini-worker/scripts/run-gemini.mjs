@@ -9,6 +9,9 @@ export * from './gemini-adapter.mjs';
 
 export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } = {}) {
   if (['sdk', 'agy'].includes(process.env.CODEX_GEMINI_CHILD)) throw new Error('Workflow children cannot delegate.');
+  if (!options.dryRun && spawnFn === spawnAgy && !isMainEntry(import.meta.url)) {
+    throw new Error('Internal Worker only. Use @gemini in Codex App.');
+  }
   return runWorker(geminiAdapter, options, env, { spawnFn, bindTurn });
 }
 
@@ -19,9 +22,14 @@ if (isMainEntry(import.meta.url)) {
     process.exitCode = 1;
   } else {
     await main(options => {
-      if (!['execute', 'resume'].includes(options.mode) || options.readOnly !== false ||
-          options.keepSkills !== true || options.rawPrompt !== false) {
-        throw new Error('Expected a writable workflow request with project skills enabled.');
+      const { workflowMode = 'collaborate', taskAction = 'execute', mode, readOnly } = options;
+      const writable = taskAction === 'execute';
+      if (!['delegate', 'collaborate'].includes(workflowMode) ||
+          !(writable || (workflowMode === 'delegate' && ['analyze', 'review'].includes(taskAction))) ||
+          ![taskAction, 'resume'].includes(mode) || readOnly !== !writable ||
+          options.keepSkills !== true || options.rawPrompt !== false || options.sandbox === false ||
+          options.keepMcp || options.addDir || options.allowCommands) {
+        throw new Error('Invalid read-only or writable workflow request.');
       }
       return runGemini(options, { ...process.env, CODEX_GEMINI_CHILD: 'agy' }, {
         bindTurn: () => bindCodexTurn(process.argv.slice(2))

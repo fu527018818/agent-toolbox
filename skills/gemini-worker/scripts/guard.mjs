@@ -36,18 +36,19 @@ export function turnGuard(thread, turn) {
   if (!thread || !turn) throw new Error('Missing Codex turn.');
   const key = hash(JSON.stringify([os.homedir(), thread.toLowerCase(), turn.toLowerCase()]));
   const dir = path.join(os.tmpdir(), 'agent-toolbox-gemini', key);
-  const latest = path.join(dir, 'latest');
+  const latest = mode => path.join(dir, mode === 'delegate' ? 'delegated' : 'latest');
   const verdict = path.join(dir, 'verdict');
   const reviewed = path.join(dir, 'reviewed');
   const cancelled = () => fs.existsSync(path.join(dir, 'cancelled'));
   const enabled = () => fs.existsSync(dir);
-  function state() {
-    const id = read(latest);
+  function state(mode = 'collaborate') {
+    const id = read(latest(mode));
     if (!id) return null;
     const runs = fs.readdirSync(dir).filter(name => name.endsWith('.run')).map(name => read(path.join(dir, name)));
     const last = runs.find(run => run.id === id);
     const decision = read(verdict);
-    return { last, running: runs.some(run => !run.outcome && alive(run.pid)),
+    const superseded = Boolean(last?.workspace && read(path.join(dir, last.workspace)) !== id);
+    return { last, superseded, running: runs.some(run => run.workspace === last?.workspace && !run.outcome && run.pid && alive(run.pid)),
       decision: decision?.id === id ? decision : null };
   }
   function begin(invocation) {
@@ -55,14 +56,18 @@ export function turnGuard(thread, turn) {
     if (cancelled()) throw new Error('Turn cancelled.');
     const id = randomUUID();
     const file = path.join(dir, id + '.run');
-    write(file, { id, pid: process.pid });
-    write(latest, id);
+    const mode = invocation.workflowMode ?? 'collaborate';
+    const workspace = hash(path.resolve(invocation.workspaceRoot ?? invocation.cwd).toLowerCase());
+    write(file, { id, mode, workspace, pid: process.pid });
+    write(latest(mode), id);
+    write(path.join(dir, workspace), id);
     const workflow = process.ppid;
-    return result => write(file, { id, workflow, outcome: result.outcome, sessionId: result.sessionId });
+    return result => write(file, { id, mode, workspace, workflow, outcome: result.outcome, sessionId: result.sessionId });
   }
   function markReviewed(sessionId) {
-    const last = state()?.last;
-    if (last?.workflow !== process.pid || last.sessionId !== sessionId || last.outcome !== 'completed') {
+    const current = state();
+    const last = current?.last;
+    if (current?.superseded || last?.workflow !== process.pid || last.sessionId !== sessionId || last.outcome !== 'completed') {
       throw new Error('A different write superseded this workflow.');
     }
     write(reviewed, last.id);
@@ -75,7 +80,7 @@ export function turnGuard(thread, turn) {
       write(verdict, { id: last.id, blocker: evidence(reason) });
       return { blocked: true };
     }
-    if (last.outcome !== 'completed' || !last.sessionId || sessionId !== last.sessionId) {
+    if (current.superseded || last.outcome !== 'completed' || !last.sessionId || sessionId !== last.sessionId) {
       throw new Error('Acceptance requires the latest completed Gemini session.');
     }
     if (read(reviewed) !== last.id) throw new Error('Workflow review has not passed.');
@@ -91,10 +96,10 @@ export function turnGuard(thread, turn) {
       try { fs.rmdirSync(dir); } catch { /* concurrent launch */ }
       return {};
     }
-    if (current.decision || current.last?.outcome === 'model_at_capacity') return {};
+    if (current.superseded || current.decision || current.last?.outcome === 'model_at_capacity') return {};
     return { decision: 'block', reason: current.running
       ? 'Wait for the Gemini write to exit. Do not start another run.'
-      : 'Independently verify the latest Gemini changes and checks, then use accept.mjs. If blocked, record the reason. Do not automatically retry.' };
+      : 'Independently verify the latest Gemini changes and checks, then use desktop.mjs recordDecision(). If blocked, record the reason. Do not automatically retry.' };
   }
   return { enabled, cancelled, begin, markReviewed, decide, hook, state };
 }

@@ -13,8 +13,12 @@ const RECURSION_DENY_RULES = [
   'command(regex:.*run-gemini\\.mjs.*)'
 ];
 
-// Permit direct Git commands across subcommands. The prompt sets the read-only scope.
-const GIT_ALLOW_RULE = 'command(regex:^git([ \\t]+[^\\r\\n;&|<>$`]+)?$)';
+// Limit automatic grants to common inspection commands. Git status and
+// fingerprints are still checked independently by the workflow.
+const GIT_ALLOW_RULE = 'command(regex:^git([ \\t]+--no-pager)?[ \\t]+' +
+  '(status|diff|show|log|blame|ls-files|ls-tree|rev-parse|rev-list|merge-base|grep|describe|shortlog)' +
+  '([ \\t]+[^\\r\\n;&|<>$`]+)?$)';
+const GIT_OUTPUT_DENY = 'command(regex:^git[ \\t].*[ \\t]--(output|ext-diff|textconv|exec-path).*$)';
 const READ_ONLY_RULES = [
   '- This task is read-only. Do not modify files or run commands that change local or remote state. Use Git only for inspection. Never change the worktree, index, refs, configuration or remotes.',
   '- Run each Git command directly in its own tool call. Start with `git` (e.g. `git status --short`). Do not wrap commands in `cmd /c` or another shell.'
@@ -69,7 +73,7 @@ export function buildSessionSettings({
 
   const deny = [...RECURSION_DENY_RULES];
   if (readOnly) {
-    deny.push('write_file(*)');
+    deny.push('write_file(*)', 'edit_file(*)', GIT_OUTPUT_DENY);
   }
   if (!keepMcp) {
     deny.push('mcp(*)');
@@ -107,7 +111,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     ? buildReviewPrompt(review, String(options.prompt ?? '').trim())
     : options.prompt;
   const userPrompt = buildPrompt(body, {
-    rawPrompt, keepSkills, extraRules: readOnly ? READ_ONLY_RULES : []
+    rawPrompt, keepSkills, delegated: options.workflowMode === 'delegate', extraRules: readOnly ? READ_ONLY_RULES : []
   });
 
   const settings = buildSessionSettings({
@@ -174,7 +178,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     settings,
     stdinPrompt: userPrompt,
     stdinPayload,
-    sessionId, capacityThreshold
+    sessionId, capacityThreshold, workspaceRoot: options.workspaceRoot, workflowMode: options.workflowMode ?? 'collaborate'
   };
 }
 
@@ -182,6 +186,7 @@ export function isModelAtCapacityText(text) {
   return typeof text === 'string' && MODEL_CAPACITY_RE.test(text);
 }
 
+const toolSteps = new WeakMap();
 function consume(result, event) {
   result.deniedActions ??= [];
   result.status ??= null;
@@ -190,6 +195,10 @@ function consume(result, event) {
     result.sessionId = event.conversation_id ?? null;
   } else if (event.event === 'step_update' && event.step_update) {
     const step = event.step_update;
+    if (step.tool_info && Number.isInteger(step.step_index)) {
+      if (!toolSteps.has(result)) toolSteps.set(result, new Set());
+      result.toolCalls = toolSteps.get(result).add(step.step_index).size;
+    }
     result.sessionId ??= step.conversation_id ?? null;
     if (step.step_type === 'agent_response' && typeof step.text_delta === 'string') {
       result.streamedMessage = (result.streamedMessage || '') + step.text_delta;

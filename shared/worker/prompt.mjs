@@ -1,4 +1,4 @@
-export function buildWorkerPreamble(keepSkills = true) {
+export function buildWorkerPreamble(keepSkills = true, delegated = false) {
   const skillRules = keepSkills
     ? [
         '- Priority order: (1) explicit goals, scope, constraints, and decisions in this prompt > (2) repository AGENTS.md > (3) installed or repository skills (SKILL.md).',
@@ -15,21 +15,27 @@ export function buildWorkerPreamble(keepSkills = true) {
     '- Never invoke recursive delegation skills (such as codex-worker, codex-gemini-workflow, claude-consult, or claude-web), run codex/agy CLIs, or delegate to other agents.',
     '- Do not widen scope, redesign unrelated code, or perform unrequested refactors.',
     '- If the target repository contains AGENTS.md, read it before editing files so repository rules and PreToolUse hooks are satisfied.',
-    '- Check the proposed approach independently. Raise material objections to the lead with concrete evidence, likely impact and a feasible alternative or a check that could resolve uncertainty. Revise your recommendation when the evidence changes.',
-    '- During investigation, report findings, trade-offs and a recommendation. Leave open technical decisions to the lead. For authorized implementation, choose local details within the agreed approach and report meaningful milestones.',
-    '- If new evidence undermines the plan or an unresolved product, architecture, public API, dependency or scope decision arises, pause affected edits and return the decision to the lead. Wait for a revised brief before proceeding with those edits.',
-    '- Self-check before finishing: review your own diff and run the relevant verification commands (or state clearly why verification was not run).',
-    '- If a requirement is ambiguous or conflicts with AGENTS.md or existing code, stop and report the conflict and options back to the caller instead of guessing.',
-    '- Report concise, concrete facts: what changed (exact file paths and key symbols), commands run and exit codes, self-check findings, and any blockers or open questions.'
+    ...(delegated ? [
+      '- You own technical decisions within the user-authorized scope. Investigate, choose the approach and explain your conclusions.',
+      '- For authorized edits, implement, test, self-review and fix issues yourself. For read-only tasks, do not edit.',
+      '- If a decision requires further authorization, pause and ask the user directly. The desktop only relays your questions and answers.'
+    ] : [
+      '- Check the proposed approach independently. Raise material objections to the lead with concrete evidence, likely impact and a feasible alternative or a check that could resolve uncertainty. Revise your recommendation when the evidence changes.',
+      '- During investigation, report findings, trade-offs and a recommendation. Leave open technical decisions to the lead. For authorized implementation, choose local details within the agreed approach and report meaningful milestones.',
+      '- If new evidence undermines the plan or an unresolved product, architecture, public API, dependency or scope decision arises, pause affected edits and return the decision to the lead. Wait for a revised brief before proceeding with those edits.',
+      '- Self-check before finishing: review your own diff and run the relevant verification commands (or state clearly why verification was not run).',
+      '- If a requirement is ambiguous or conflicts with AGENTS.md or existing code, stop and report the conflict and options back to the caller instead of guessing.',
+      '- Report concise, concrete facts: what changed (exact file paths and key symbols), commands run and exit codes, self-check findings, and any blockers or open questions.'
+    ])
   ].join('\n');
 }
 
 export const WORKER_PREAMBLE = buildWorkerPreamble(true);
 
-export function buildPrompt(prompt, { rawPrompt = false, keepSkills = true, extraRules = [] } = {}) {
+export function buildPrompt(prompt, { rawPrompt = false, keepSkills = true, delegated = false, extraRules = [] } = {}) {
   const text = String(prompt ?? '').trim();
   if (!text) throw new Error('prompt is required and must be non-empty.');
   if (rawPrompt) return text;
-  const preamble = [buildWorkerPreamble(keepSkills), ...extraRules].join('\n');
+  const preamble = [buildWorkerPreamble(keepSkills, delegated), ...extraRules].join('\n');
   return `${preamble}\n\n---\n\n${text}`;
 }

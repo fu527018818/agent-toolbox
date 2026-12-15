@@ -1,21 +1,37 @@
 ---
 name: codex-gemini-workflow
 description: >-
-  Use for @gemini, $codex-gemini-workflow, or an explicit request to have Gemini
-  implement, fix, refactor or test code in Codex App on Windows. Codex SDK plans
-  and reviews each round, Gemini implements and tests, and the desktop lead
-  verifies the result. Do not start writes for questions, analysis or plans alone.
+  Use for @gemini, $codex-gemini-workflow, or an explicit request in Windows
+  Codex App to have Gemini analyze, design, review, implement, test or continue
+  a task. Relay fully delegated work or collaborate with read-only Codex SDK
+  planning and review. Discussion alone never authorizes a model call or edit.
 ---
 
-# Codex 与 Gemini 协作实现
+# Gemini 委托与协作
 
-LangGraph.js 在本地调度规划、实现、实际差异检查、审查和证据核验。只有明确的审查返工会自动继续。首次写入计入五轮上限，每轮都要独立审查。桌面端保留任务、原始基线、累计决策和最新结果。
+所有 Gemini 任务共用一个入口。仅桌面端主会话可按[桌面用法](references/usage.md)调用 `desktop.mjs` 的 `launch(nodeRepl.requestMeta, task)`，由它启动 `workflow.mjs` 和 LangGraph。禁止直接运行 AGY、`run-gemini.mjs`、导入底层 `runGemini()` 或另写启动脚本。SDK 子会话、Gemini 和其他受托执行者禁止递归委派。
 
-`@gemini` 加上明确的实现任务即授权这套工作流。同一任务的后续修复仍走此流程，直到用户撤销授权。仅提问、只读分析、仅写计划或讨论入口时不启动写入。只有桌面端主会话可启动。不得直接调用 AGY 或内部 Worker 跳过规划、审查或验收。SDK 子会话、Gemini 和其他受托执行者禁止继续委派。
+## 先判断用户意图
 
-1. 确认用户授权协作实现和两端模型调用。核对适用的 AGENTS.md、项目约定及[协作协议](../../shared/worker/protocol.md)。先确定目标、架构、范围、排除项、逐条验收条件和验证命令。未授权的决策交还用户。
-2. 检查 Git 状态、暂存和未暂存差异以及未跟踪文件。基线中有改动的文件一律受保护，即使只想改其他行。遇到重叠先确认范围，在独立的干净工作区实现或报告阻塞，保留原工作区和索引。使用[桌面启动方法](references/usage.md)记录基线并传入当前回合元数据。
-3. 按阶段向原对话报告进度。用户停止或撤销授权时取消当前调用，等待退出，检查部分写入。禁止自动重放、切换模型、重置计数、提交或推送。进程异常退出或不确定写入是否完成时立即交回桌面端核实。
-4. `blocked/decision_required` 或 `needs_review` 会结束本次进程。先解决问题，再用最新的 `continuation`、原任务、当前 App 回合元数据和具体决策或反馈[显式续接](references/usage.md#续接和验收)。检查点丢失、已消费、工作区变化或轮次耗尽时停止。
-5. 仅在 `ready_for_acceptance` 后独立复核实际累计差异、新文件和关键验证，逐项确认目标。发现可复现缺陷且有剩余轮次时，携带具体反馈返回原会话。任何后续写入都须重新审查和验收。
-6. 只有桌面端可签收。守卫启用时，对最新写入提交自己取得的差异和检查证据。未启用时仍执行同样核验。其他结果说明阶段、已用轮次、现场、未决事项和所需决定，禁止把阻塞当成通过。
+用户明确指定的模式优先。单独的 `@gemini`、讨论工作流或询问怎么用，都不启动任务。只读请求不得变成写入。用户要求的模式与权限无法同时满足时先澄清。
+
+| 用户要求 | mode | action |
+| --- | --- | --- |
+| 点评、审查提交或差异 | delegate | review，只读 |
+| 调查、分析、给出方案 | delegate | analyze，只读 |
+| 全权实现、全部交给 Gemini、Codex 只传话 | delegate | 依原任务选 analyze、review 或已授权的 execute |
+| 实现功能、修复问题 | collaborate | execute |
+| 继续同一任务、回答 Gemini 的提问 | 继承原模式 | resume，带最新一次性凭据和原任务 |
+
+同一任务沿用原模式、权限和会话。用户切换模式、任务或授权时核实现场，按新范围发起新任务。禁止改写旧凭据、猜测会话或把只读续接升级为可写。取消后不得自动恢复。
+
+## 按模式执行
+
+- **delegate** 传递原任务、必要上下文和授权边界。Gemini 自行调查、设计和决策，获准写入时自行实现、测试、自审和修复。桌面端只转达进度、原问题、用户答复和最终结果，并处理权限、异常和取消。不制定方案、不安排返工、不复跑测试、不调用 Codex SDK 或要求独立质量验收。明确标注结论来自 Gemini。超出授权的决定原样交给用户。
+- **collaborate** 按[协作协议](../../shared/worker/protocol.md)确认目标、决策、范围、验收条件和验证命令。SDK 只读规划，Gemini 执行、自审和测试，工作流核对实际变更，SDK 每轮新开只读线程独立审查。只有明确的 `rework` 才自动返回原会话。首次计入五轮上限，第五轮仍审查。仅在 `ready_for_acceptance` 后独立复核累计差异、新文件和关键验证。发现遗漏且有余量时带具体反馈续接。最终由桌面端签收，守卫启用时登记真实证据或阻塞原因。
+
+## 启动和等待
+
+1. 核实适用的 AGENTS.md 和用户授权。写入前保存 Git 基线、允许和排除路径。初始已改文件整文件受保护，保留原工作区和索引。保留原任务、基线、累计决策、最新结果和凭据。
+2. 用 `await run.waitForEvent()` 长等待。普通心跳仅内部缓存。只按真实事件的来源和轮次汇总有信息增量的进展，区分 `[Codex SDK]`、`[Gemini]`、`[Workflow]`。避免短间隔查询、反复检查 Git 或猜测模型动作。等待超时后复用同一个 `run`。终态读取 `await run.finished`。
+3. 用户撤销授权时调用 `run.cancel()` 并等待退出。暂停、拒绝、额度不足、范围冲突、取消和进程异常分别处理。无法确认上次写入时保留现场，停止自动执行。禁止自动重放、换模型、重置轮次、提交或推送。按[续接和验收](references/usage.md#续接和验收)使用当前回合元数据继续。

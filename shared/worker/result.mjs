@@ -7,6 +7,7 @@ export function createTranscript(consume) {
   let events = 0;
   return {
     get events() { return events; },
+    get toolCalls() { return result.toolCalls; },
     push(line) {
       const text = line.trim();
       if (!text) return;
@@ -61,9 +62,11 @@ export function summarize(invocation, parsed, { exitCode, durationMs, stderr, er
     ...(status ? { status } : {}),
     ...(aborted ? { abortedReason: 'model_at_capacity' } : {}),
     ...(hits ? { capacityErrorCount: hits } : {}),
-    sessionId: sessionId ?? invocation.sessionId,
+    sessionId: sessionId ?? (invocation.workflowMode ? null : invocation.sessionId),
     ...(persist !== undefined ? { persisted: persist } : {}),
     durationMs, lastMessage, usage,
+    ...(parsed.events != null ? { events: parsed.events, idleMs: parsed.idleMs } : {}),
+    ...(parsed.toolCalls != null ? { toolCalls: parsed.toolCalls } : {}),
     ...(structuredOutput !== undefined ? { structuredOutput } : {}),
     ...(numTurns != null ? { numTurns } : {}),
     ...(deniedActions?.length ? { deniedActions } : {}),

@@ -59,7 +59,7 @@ function execute(adapter, invocation, env, spawnFn, progress) {
     const timer = progress && setInterval(() => {
       const now = Date.now();
       process.stderr.write(JSON.stringify({
-        provider: adapter.provider, mode: invocation.mode, events: transcript.events,
+        provider: adapter.provider, mode: invocation.mode, events: transcript.events, toolCalls: transcript.toolCalls,
         elapsedMs: now - started, idleMs: now - lastActivity
       }) + '\n');
     }, 60000);
@@ -91,7 +91,12 @@ function execute(adapter, invocation, env, spawnFn, progress) {
     child.once('close', exitCode => {
       clearInterval(timer);
       for (const [index, tail] of tails.entries()) checkLine(tail, index, true);
-      resolve(summarize(invocation, transcript.finish(), {
+      const parsed = transcript.finish();
+      if (invocation.workflowMode) {
+        parsed.events = transcript.events;
+        parsed.idleMs = Date.now() - lastActivity;
+      }
+      resolve(summarize(invocation, parsed, {
         exitCode, durationMs: Date.now() - started, stderr, error,
         hits: Math.max(...hits), aborted
       }));
