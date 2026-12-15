@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { delegateSchema, outputSchema, reportSchema } from './contracts.mjs';
 import { counters } from './events.mjs';
-import { allowed } from './workspace.mjs';
+import { allowed, digest } from './workspace.mjs';
 
 export const workerCli = fs.realpathSync(fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url)));
 
@@ -112,4 +112,93 @@ export function runGemini(request, { threadId, turnId, signal, activity, stderr 
     });
     child.stdin.end(JSON.stringify(request), 'utf8');
   });
+}
+
+// One invocation owns one private Worker IPC channel. The command-line path
+// for a delegated request stays single-shot. No state survives this closure.
+export function createGeminiTask({ threadId, turnId, signal, fail }) {
+  if (process.env.CODEX_GEMINI_CHILD || !isMainEntry(new URL('./workflow.mjs', import.meta.url).href)) {
+    throw new Error('Use the desktop workflow to start Gemini.');
+  }
+  const stopped = Promise.withResolvers();
+  let child, pending, scope, closing = false, closed = false, exitCode, deadline;
+
+  function send(message) {
+    if (!child.connected) return fail(new Error('Gemini Worker disconnected.'));
+    child.send(message, error => { if (error && !closed) fail(error); });
+  }
+  function boundShutdown(ms) {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => {
+      if (!closed) child.kill();
+    }, ms);
+  }
+  function cancel() {
+    pending?.reject(signal.reason);
+    pending = undefined;
+    if (closed) return;
+    if (child.connected) child.send({ type: 'cancel' }, error => { if (error && !closed) child.kill(); });
+    else child.kill();
+    boundShutdown(1000);
+  }
+
+  function receive(message) {
+    if (signal.aborted || closed) return;
+    if (message?.type === 'failure') return fail(new Error(message.reason));
+    if (message?.type === 'closed' && closing && exitCode === undefined && message.exitCode === 0) {
+      exitCode = message.exitCode;
+      return;
+    }
+    if (!pending || pending.round !== message?.round) return fail(new Error('Unexpected Gemini Worker response.'));
+    if (message.type === 'activity') return pending.activity(counters(message));
+    if (message.type !== 'result' || !message.result) return fail(new Error('Invalid Gemini Worker result.'));
+    const { resolve } = pending;
+    pending = undefined;
+    resolve({ code: null, result: message.result });
+  }
+
+  function run(request, context) {
+    signal.throwIfAborted();
+    const { task, round, activity } = context;
+    if (pending || closing || closed || threadId !== context.threadId || turnId !== context.turnId ||
+        task.mode !== 'collaborate' || task.action !== 'execute' || request.cwd !== task.cwd ||
+        !task.authorized || (scope && scope !== digest(task))) throw new Error('Gemini task changed or unavailable.');
+    if (!child) {
+      scope = digest(task);
+      child = spawn(process.execPath, [workerCli, '--codex-turn', threadId, turnId], {
+        cwd: request.cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        env: { ...process.env, CODEX_GEMINI_CHILD: 'worker' }
+      });
+      signal.addEventListener('abort', cancel, { once: true });
+      child.on('message', receive);
+      child.on('error', fail);
+      child.once('disconnect', () => {
+        if (exitCode === undefined && !signal.aborted) fail(new Error('Gemini Worker disconnected. Inspect partial edits.'));
+      });
+      child.once('close', code => {
+        closed = true;
+        clearTimeout(deadline);
+        signal.removeEventListener('abort', cancel);
+        if ((exitCode !== 0 || code !== 0) && !signal.aborted) fail(new Error('Unexpected Worker exit (' + code + ').'));
+        pending?.reject(signal.reason ?? new Error('Missing Gemini result.'));
+        pending = undefined;
+        stopped.resolve({ code, exitCode });
+      });
+    }
+    pending = { ...Promise.withResolvers(), round, activity };
+    const { promise } = pending;
+    send({ type: 'request', round, request });
+    return promise;
+  }
+
+  async function close() {
+    if (!child) return;
+    if (!closing && !closed && !signal.aborted) {
+      closing = true;
+      boundShutdown(3000);
+      send({ type: 'close' });
+    }
+    return stopped.promise;
+  }
+  return { run, close };
 }

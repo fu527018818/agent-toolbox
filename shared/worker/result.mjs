@@ -42,7 +42,7 @@ export function parseTranscript(consume, stdout) {
 }
 
 // "ok" describes the CLI exchange. Only the lead can accept the underlying work.
-export function summarize(invocation, parsed, { exitCode, durationMs, stderr, error, hits, aborted }) {
+export function summarize(invocation, parsed, { exitCode, durationMs, stderr, error, hits, aborted, live = false }) {
   const { mode, effort, readOnly, persist } = invocation;
   const { status, sessionId, lastMessage, usage, structuredOutput, numTurns, deniedActions } = parsed;
   const errors = [...parsed.errors];
@@ -51,14 +51,14 @@ export function summarize(invocation, parsed, { exitCode, durationMs, stderr, er
 
   let outcome = 'completed';
   if (aborted) outcome = 'model_at_capacity';
-  else if (error || exitCode !== 0 || parsed.failed) outcome = 'failed';
+  else if (error || (!live && exitCode !== 0) || parsed.failed) outcome = 'failed';
   else if (!parsed.completed || !parsed.hasOutput) outcome = 'incomplete';
   else if (deniedActions?.length || errors.length) outcome = 'needs_review';
 
   if (outcome === 'incomplete') errors.push('Missing completion event or usable worker output.');
   return {
     ok: outcome === 'completed' || outcome === 'needs_review',
-    outcome, mode, effort, readOnly, exitCode: exitCode ?? 1,
+    outcome, mode, effort, readOnly, ...(!live && { exitCode: exitCode ?? 1 }),
     ...(status ? { status } : {}),
     ...(aborted ? { abortedReason: 'model_at_capacity' } : {}),
     ...(hits ? { capacityErrorCount: hits } : {}),

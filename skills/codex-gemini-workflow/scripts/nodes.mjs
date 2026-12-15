@@ -27,12 +27,14 @@ function evidenceGaps(task, report, review, files) {
   return gaps;
 }
 
-function workerFailure(code, result, readOnly) {
+function workerFailure(code, result, readOnly, live) {
   const { outcome, abortedReason, error, errors = [], deniedActions = [] } = result;
   if (abortedReason === 'user_interrupt') return 'cancelled';
   if (outcome === 'model_at_capacity' || abortedReason === 'model_at_capacity' || result.capacityErrorCount ||
       capacity.test([error, ...errors, result.stderr].join(' '))) return 'model_at_capacity';
-  if (code !== 0 || result.exitCode !== 0 || result.ok !== true || abortedReason || (result.readOnly ?? false) !== readOnly ||
+  // Live rounds have no process exit status. Shutdown is checked before handoff.
+  const badExit = live ? code !== null || result.exitCode !== undefined : code !== 0 || result.exitCode !== 0;
+  if (badExit || result.ok !== true || abortedReason || (result.readOnly ?? false) !== readOnly ||
       !['completed', 'needs_review'].includes(outcome)) return 'failed';
   if (outcome === 'needs_review' || error || errors.length || deniedActions.length) return 'needs_review';
 }
@@ -151,7 +153,7 @@ export function createNodes(runtime) {
       const reset = { roundsUsed: round, report: null, assessment: null, workerResult: null };
       runtime.last = { ...state, ...reset };
       if (!request.readOnly) beginWrite(runtime);
-      const response = await worker(request, { threadId, turnId, signal, activity });
+      const response = await worker(request, { threadId, turnId, signal, activity, task, round });
       poll();
       const workerResult = validate(response, workerSchema, 'worker');
       usage.gemini.push({ round, usage: workerResult.result.usage ?? null });
@@ -164,7 +166,7 @@ export function createNodes(runtime) {
       const { changedFiles, expected, conflicts } = inspectWorkspace(runtime);
       const valid = session.safeParse(sessionId).success;
       const update = { changedFiles, expected, sessionId: state.sessionId ?? (valid ? sessionId : null) };
-      const failure = workerFailure(code, result, task.action !== 'execute');
+      const failure = workerFailure(code, result, task.action !== 'execute', runtime.liveWorker);
       if (!failure || failure === 'needs_review') {
         if (!valid || update.sessionId !== sessionId) return { ...update, ...stop('failed', 'missing_or_changed_session') };
         if (conflicts.length) return { ...update, ...stop('blocked', 'scope_conflict', conflicts) };

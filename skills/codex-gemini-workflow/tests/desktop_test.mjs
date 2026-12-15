@@ -3,59 +3,23 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { once } from 'node:events';
+import { workerRequest } from '../scripts/gemini.mjs';
+import { finished } from 'node:stream/promises';
+import { alive, until } from '../../../tests/windows-worker-fixture.mjs';
 import { snapshot, launch } from '../scripts/desktop.mjs';
 
-const windows = { skip: process.platform !== 'win32' };
+const windows = { skip: process.platform !== 'win32', timeout: 45000 };
 const hook = fileURLToPath(new URL('../../claude-consult/scripts/interrupt.mjs', import.meta.url));
 const internal = fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url));
 const evidence = { action: 'accept', diff: 'read new hello.txt', checks: 'node test.mjs exited 0' };
 const feedback = [{ location: 'hello.txt', problem: 'missing again', expected: 'Hello again', verify: 'read the text' }];
 
-function providers(tmp) {
-  const provider = path.join(tmp, 'fake-agy.mjs');
-  fs.writeFileSync(provider, [
-    "import fs from 'node:fs';",
-    "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
-    "if (input.event !== 'user' || process.env.NO_MODELS) process.exit(3);",
-    "const second = process.argv.includes('--conversation');",
-    "if (second && !process.argv.includes('gemini-id')) process.exit(4);",
-    "if (process.env.CODEX_GEMINI_CHILD !== 'agy') process.exit(5);",
-    "const delegated = process.env.DELEGATE;",
-    "const writable = process.argv.includes('accept-edits');",
-    "const prompt = input.message.content;",
-    "if (delegated && (!prompt.includes('You own technical decisions') || prompt.includes('to the lead'))) process.exit(6);",
-    "if (delegated === 'review' && !second && !prompt.includes('git show HEAD')) process.exit(7);",
-    "if (delegated && (delegated === 'execute') !== writable) process.exit(8);",
-    "if (writable) fs.writeFileSync(delegated ? 'other.txt' : 'hello.txt', second ? 'Hello again' : 'Hello');",
-    "console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, tool_info: { name: 'private tool' } } }));",
-    "const structured_output = delegated ? { status: 'completed', message: second ? 'continued' : 'done', questions: [], checks: [] } : { files: ['hello.txt'], selfReview: 'read the greeting',",
-    "  checks: [{ command: 'node test.mjs', exitCode: 0 }], blockers: [] };",
-    "console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conversation_id: 'gemini-id',",
-    "  denied_actions: process.env.DENIED ? ['test'] : [], structured_output } }));"
-  ].join('\n'));
-  const preload = path.join(tmp, 'mock.mjs');
-  const sdk = new URL(import.meta.resolve('@openai/codex-sdk'));
-  fs.writeFileSync(preload, [
-    "import cp from 'node:child_process';",
-    "import { syncBuiltinESMExports } from 'node:module';",
-    "import { Codex } from " + JSON.stringify(sdk.href) + ";",
-    "const spawn = cp.spawn;",
-    "cp.spawn = (bin, args, opts) => bin === 'fixture-agy' ?",
-    "  spawn(process.execPath, [" + JSON.stringify(provider) + ", ...args], { ...opts, env: { ...opts.env, NODE_OPTIONS: '' } }) : spawn(bin, args, opts);",
-    "syncBuiltinESMExports();",
-    "if (process.env.DELEGATE || process.env.NO_MODELS) Codex.prototype.startThread = () => { throw new Error('Unexpected SDK thread'); };",
-    "else Codex.prototype.startThread = () => ({ run: async (prompt, {outputSchema}) => {",
-    "  const result = outputSchema.properties.steps ? { status: 'ready', steps: ['add text'], paths: ['hello.txt'], blockers: [] } :",
-    "  { status: 'pass', inspectedFiles: ['hello.txt'], findings: [], blockers: [], evidence: [{ criterion: 'greeting', evidence: 'read hello.txt' }] };",
-    "  if (process.env.NO_REVIEW && !outputSchema.properties.steps) throw new Error('review unavailable');",
-    "  return { finalResponse: JSON.stringify(result) };",
-    "} });"
-  ].join('\n'));
-  return { NODE_OPTIONS: '--import=' + pathToFileURL(preload).href, AGY_BIN: 'fixture-agy' };
-}
+const preload = new URL('./fixtures/mock-providers.mjs', import.meta.url);
+const cli = fileURLToPath(new URL('../scripts/workflow.mjs', import.meta.url));
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow desktop '));
@@ -67,9 +31,13 @@ function fixture(t) {
   fs.mkdirSync(cwd);
   assert.equal(spawnSync('git', ['init', '-q'], { cwd, windowsHide: true }).status, 0);
   const thread = randomUUID();
-  const env = { ...providers(tmp), USERPROFILE: tmp, HOME: tmp, CODEX_HOME: tmp,
+  const log = path.join(tmp, 'agy.log');
+  function records() {
+    return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+  }
+  const env = { NODE_OPTIONS: '--import=' + preload.href, AGY_BIN: 'fixture-agy', AGY_LOG: log, USERPROFILE: tmp, HOME: tmp, CODEX_HOME: tmp,
     CODEX_THREAD_ID: thread, TMP: tmp, TEMP: tmp, TMPDIR: tmp };
-  async function start(task, extra = {}, turn = randomUUID()) {
+  function begin(task, extra = {}, turn = randomUUID()) {
     const overrides = { ...env, DELEGATE: task.mode === 'delegate' ? task.resume?.taskAction ?? task.action : '', ...extra };
     const meta = { 'x-codex-turn-metadata': { thread_id: overrides.CODEX_THREAD_ID, turn_id: turn } };
     const previous = { ...process.env };
@@ -83,6 +51,11 @@ function fixture(t) {
         else process.env[key] = previous[key];
       }
     }
+    t.after(() => run.cancel());
+    return run;
+  }
+  async function start(task, extra, turn) {
+    const run = begin(task, extra, turn);
     const events = [];
     for (let event; (event = await run.waitForEvent());) events.push(event);
     const { result } = await run.finished;
@@ -98,7 +71,7 @@ function fixture(t) {
   const task = { mode: 'collaborate', action: 'execute', authorized: true, cwd, goal: 'add greeting',
     decisions: [], allowedPaths: ['hello.txt'], excludedPaths: [], acceptance: ['greeting'],
     checks: ['node test.mjs'], baseline: snapshot(cwd) };
-  return { cwd, thread, start, task, env: { ...process.env, ...env } };
+  return { cwd, thread, start, begin, records, task, env: { ...process.env, ...env } };
 }
 
 test('desktop accepts once with evidence after an independent review, without another model call', windows, async t => {
@@ -193,4 +166,180 @@ test('a later delegated write in another App thread invalidates acceptance even 
   fs.unlinkSync(path.join(cwd, 'other.txt'));
   assert.deepEqual(snapshot(cwd), after);
   assert.equal((await start({ ...task, resume: { ...first.pause, ...evidence } })).reason, 'superseded_write');
+});
+
+async function reaped(records) {
+  const pids = records.filter(r => r.kind === 'input').flatMap(r => [r.worker, r.agy, r.child].filter(Boolean));
+  assert.ok(pids.length);
+  await until(() => pids.every(pid => !alive(pid)));
+}
+
+test('five rounds alternate a single live AGY and Worker with fresh SDK reviews, then shut down before handoff', windows, async t => {
+  const { task, start, records } = fixture(t);
+  const result = await start(task, { REWORK: '4', DESCENDANT: '1' });
+  assert.equal(result.status, 'ready_for_acceptance', JSON.stringify(result));
+  assert.equal(result.roundsUsed, 5);
+  assert.equal(result.continuation, undefined);
+  assert.deepEqual(result.usage.gemini.map(r => r.usage.total_tokens), [10, 10, 10, 10, 10]);
+  assert.equal(result.worker.exitCode, 0);
+  assert.equal(result.worker.code, 0);
+  const log = records();
+  assert.deepEqual(log.map(r => r.kind), Array(5).fill(['input', 'review']).flat());
+  assert.deepEqual(log.filter(r => r.kind === 'input').map(r => r.seq), [1, 2, 3, 4, 5]);
+  assert.equal(new Set(log.map(r => r.agy)).size, 1);
+  assert.equal(new Set(log.map(r => r.worker)).size, 1);
+  await reaped(log);
+});
+
+test('planning stays lazy and a desktop decision resumes in a new AGY with the original session and remaining rounds', windows, async t => {
+  const { task, start, records } = fixture(t);
+  assert.equal((await start(task, { FAULT: 'plan' })).reason, 'decision_required');
+  assert.deepEqual(records(), []);
+  const first = await start(task, { FAULT: 'decision' });
+  assert.equal(first.reason, 'decision_required');
+  await reaped(records());
+  const resume = { ...first.continuation, action: 'decide', decisions: ['Say hello again'], feedback };
+  const second = await start({ ...task, resume }, { REWORK: '2' });
+  assert.equal(second.status, 'ready_for_acceptance', JSON.stringify(second));
+  assert.equal(second.workflowId, first.workflowId);
+  assert.equal(second.roundsUsed, 3);
+  assert.equal(second.sessionId, first.sessionId);
+  const writes = records().filter(r => r.kind === 'input');
+  assert.deepEqual(writes.map(r => [r.resumed, r.seq]), [[false, 1], [true, 1], [true, 2]]);
+  assert.notEqual(writes[0].agy, writes[1].agy);
+  assert.notEqual(writes[0].worker, writes[1].worker);
+  assert.equal(writes[1].agy, writes[2].agy);
+  await reaped(writes);
+});
+
+test('separate invocations never share a process even in the same App turn and directory', windows, async t => {
+  const { task, cwd, start, records } = fixture(t);
+  const turn = randomUUID();
+  const first = await start(task, { SESSION: 'task-a' }, turn);
+  assert.equal(first.status, 'ready_for_acceptance');
+  await reaped(records());
+  fs.unlinkSync(path.join(cwd, 'hello.txt'));
+  const second = await start(task, { SESSION: 'task-b' }, turn);
+  assert.equal(second.status, 'ready_for_acceptance');
+  assert.notEqual(first.workflowId, second.workflowId);
+  assert.notEqual(first.sessionId, second.sessionId);
+  assert.equal(new Set(records().map(r => r.agy)).size, 2);
+  assert.equal(new Set(records().map(r => r.worker)).size, 2);
+  await reaped(records());
+});
+
+test('uncertain writes, malformed or duplicate results, capacity and failed shutdown cannot issue tickets or replay', windows, async t => {
+  for (const fault of ['partial', 'broken', 'duplicate', 'capacity', 'changed', 'missing', 'stale', 'shutdown', 'stuck']) {
+    const { task, start, records } = fixture(t);
+    const followup = ['changed', 'missing', 'stale'].includes(fault);
+    const result = await start(task, { FAULT: fault, REWORK: followup ? '1' : '0', DESCENDANT: '1' });
+    assert.equal(result.status, fault === 'capacity' ? 'model_at_capacity' : 'failed', JSON.stringify({ fault, result }));
+    if (followup) assert.equal(result.reason, fault === 'stale' ? 'Stale AGY result.' : 'missing_or_changed_session');
+    assert.equal(result.continuation, undefined, fault);
+    assert.equal(result.pause, undefined, fault);
+    assert.deepEqual(result.changedFiles, ['hello.txt']);
+    const writes = records().filter(r => r.kind === 'input');
+    assert.equal(writes.length, followup ? 2 : 1, fault);
+    assert.equal(new Set(writes.map(r => r.agy)).size, 1);
+    await reaped(writes);
+  }
+});
+
+test('losing the idle AGY interrupts the ongoing SDK review and never starts a replacement', windows, async t => {
+  const { task, begin, records } = fixture(t);
+  const run = begin(task, { FAULT: 'review-wait', DESCENDANT: '1', HOLD_SDK: '1' });
+  await until(() => records().some(r => r.kind === 'review'));
+  const [write, review] = records();
+  assert.ok(alive(review.sdkChild));
+  process.kill(write.agy);
+  const { result } = await run.finished;
+  assert.equal(result.status, 'failed', JSON.stringify(result));
+  assert.equal(result.pause, undefined);
+  assert.deepEqual(records().map(r => r.kind), ['input', 'review']);
+  await reaped(records());
+  await until(() => !alive(review.sdkChild));
+});
+
+test('cancelling one desktop task during SDK review leaves the other task running', windows, async t => {
+  const left = fixture(t), right = fixture(t);
+  const a = left.begin(left.task, { FAULT: 'review-wait', DESCENDANT: '1' });
+  const b = right.begin(right.task, { FAULT: 'busy', DESCENDANT: '1' });
+  await until(() => left.records().some(r => r.kind === 'review') && right.records().length > 0);
+  a.cancel();
+  const first = (await a.finished).result;
+  assert.equal(first.status, 'cancelled');
+  assert.equal(first.continuation, undefined);
+  assert.deepEqual(first.changedFiles, ['hello.txt']);
+  await reaped(left.records());
+  const [other] = right.records();
+  assert.ok([other.worker, other.agy, other.child].every(alive));
+  b.cancel();
+  assert.equal((await b.finished).result.status, 'cancelled');
+  await reaped(right.records());
+});
+
+test('desktop IPC disconnect during review cancels the entire bound process tree', windows, async t => {
+  const { task, env, thread, records } = fixture(t);
+  const child = spawn(process.execPath, [cli, '--desktop', '--codex-turn', thread, randomUUID()], {
+    cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
+    env: { ...env, FAULT: 'review-wait', DESCENDANT: '1' }
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  const done = new Promise(resolve => child.once('exit', resolve));
+  const drained = finished(child.stdout);
+  child.stdin.end(JSON.stringify(task));
+  await until(() => records().some(r => r.kind === 'review'));
+  child.disconnect();
+  assert.equal(await done, 1, stdout);
+  await drained;
+  assert.equal(JSON.parse(stdout).status, 'cancelled');
+  await reaped(records());
+});
+
+test('an edit during AGY shutdown invalidates the handoff before a ticket is created', windows, async t => {
+  const { task, start, records } = fixture(t);
+  const result = await start(task, { FAULT: 'late-write' });
+  assert.equal(result.reason, 'workspace_changed');
+  assert.equal(result.pause, undefined);
+  await reaped(records());
+});
+
+test('private IPC rejects pipelining, session, directory, settings and permission changes before a second dispatch', windows, async t => {
+  for (const change of ['concurrent', 'cwd', 'readOnly', 'session', 'settings', 'round', 'downgrade']) {
+    const { task, thread, records, env } = fixture(t);
+    const child = spawn(process.execPath, [internal, '--codex-turn', thread, randomUUID()], {
+      cwd: task.cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: { ...env, CODEX_GEMINI_CHILD: 'worker', FAULT: change === 'concurrent' ? 'busy' : '' }
+    });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    const done = once(child, 'close');
+    const first = workerRequest(task, null, []);
+    const replies = [];
+    child.on('message', message => replies.push(message));
+    child.send({ type: 'request', request: first, round: 1 });
+    if (change === 'concurrent') await until(() => records().length > 0);
+    else {
+      await until(() => replies.length > 0);
+      assert.equal(replies[0].type, 'result', JSON.stringify(replies[0]));
+      assert.equal(replies[0].result.exitCode, undefined);
+    }
+    const request = workerRequest(task, null, feedback, 'gemini-id');
+    if (change === 'cwd') request.cwd = path.dirname(task.cwd);
+    if (change === 'readOnly') request.readOnly = true;
+    if (change === 'session') request.sessionId = 'another';
+    if (change === 'settings') request.denyRules = [];
+    if (change === 'downgrade') {
+      const dir = fs.readdirSync(env.TMP).find(f => f.startsWith('agent-toolbox-worker-'));
+      const file = fs.readdirSync(path.join(env.TMP, dir)).find(f => f.endsWith('.write'));
+      fs.unlinkSync(path.join(env.TMP, dir, file));
+    }
+    child.send({ type: 'request', request, round: change === 'round' ? 3 : 2 });
+    assert.equal((await done)[0], 1, change);
+    assert.equal(replies.at(-1).type, 'failure', change);
+    assert.equal(records().length, 1);
+    await reaped(records());
+    assert.ok(!fs.readdirSync(env.TMP, { recursive: true }).some(file => file.endsWith('.lock')));
+  }
 });

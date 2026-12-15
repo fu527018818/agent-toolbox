@@ -16,19 +16,20 @@ flowchart TD
   B -->|delegate| X["execute · 内部 Gemini Worker"]
   B -->|collaborate| P["plan · SDK 新建只读会话"]
   P -->|ready| X
-  X --> I["inspect · 会话、结果和实际变更"]
+  X -->|本轮完整结果| I["inspect · 会话、结果和实际变更"]
   I -->|delegate 完成、提问或需核实| F["followup · 返回 Gemini 答复或问题"]
   I -->|collaborate 正常| R["review · SDK 新建只读会话"]
-  R -->|rework 且还有轮次| X
+  R -->|rework 且还有轮次 · 复用当前 AGY| X
   R -->|pass| V["verify · 检查覆盖范围和证据"]
   V -->|完整| A["acceptance · 等待桌面独立验收"]
   P & I & R -->|协作决策或拒绝项| D["decision 或 needs_review"]
-  F & A & D -->|interrupt · 一次性凭据| O["stdout 最终 JSON 并退出"]
+  F & A & D -->|interrupt| K["关闭 Worker 和 AGY · 复查 Git · 保存一次性凭据"]
+  K --> O["stdout 最终 JSON 并退出"]
   H -->|规划前的决定| P
   H -->|委托回复或有余量的协作反馈| X
   H -->|验收或取消| E([END])
   B & P & X & I & R & V -->|冲突、失败、耗尽或取消| E
-  E --> O
+  E -->|清理本次运行进程| O
   W -.->|stderr 结构化事件| Q["desktop · 事件队列和进度快照"]
   Q -->|waitForEvent| U
   O -->|finished| U
@@ -58,7 +59,8 @@ flowchart TD
 | `scripts/checkpoints.mjs` | 从 MemorySaver 提取已暂停的检查点，校验一次性续接凭据，恢复到新进程。 |
 | `scripts/workspace.mjs` | 保存基线指纹，比较实际累计差异，检查修改边界。 |
 | `scripts/codex.mjs` | 封装 SDK 的只读规划和独立审查，解析结构化结果。 |
-| `scripts/gemini.mjs` | 构造只读或可写 Worker 请求，处理输入、输出和退出状态。 |
+| `scripts/gemini.mjs` | 构造 Worker 请求。委托单次调用，协作按运行持有私有 IPC 通道并确认退出。 |
+| [内部 Worker 的 task-stream.mjs](../skills/gemini-worker/scripts/task-stream.mjs) | 绑定回合和 Windows Job，串行收发 AGY 流式请求，校验会话、进程设置与结果。 |
 | `scripts/events.mjs` | 统一事件结构，筛选统计字段，定义终态和唤醒条件。 |
 | `tests/`、`package.json` 和锁文件 | 用模拟调用验证流程，固定 SDK 版本，使依赖独立于业务工程。 |
 
@@ -66,7 +68,7 @@ flowchart TD
 
 **脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。通过 [thread.runStreamed](https://github.com/openai/codex/blob/main/sdk/typescript/src/thread.ts) 传入 `outputSchema` 和 `signal`，消费真实活动，要求完整的 `turn.completed` 和最终结构化消息。仅无流式方法的适配器沿用 `run()`，流式异常不回退重发。每次审查都开新会话，明确传入原始任务、验收标准、工作区基线、当轮结果和上轮未解决的问题。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
 
-**脚本 → Gemini**　工作流内部解析 [Worker](../skills/gemini-worker/scripts/run-gemini.mjs) 真实路径。每次请求单独启动进程，用 UTF-8 JSON 经 stdin/stdout 交互，stderr 转发进度。进程退出后同时检查退出码、`outcome`、错误和拒绝项。复用 Worker 的技能发现、Skill Gate、权限和进程回收机制。
+**脚本 → Gemini**　工作流内部解析 [Worker](../skills/gemini-worker/scripts/run-gemini.mjs) 真实路径。单次委托继续使用 stdin/stdout JSON，协作使用本次进程树私有的 Node IPC。桌面端仍通过 stdin 提交任务、stdout 取得最终结果、stderr 接收进度。复用 Worker 的技能发现、Skill Gate、权限和进程回收机制。
 
 | 标识 | 使用范围 |
 | --- | --- |
@@ -93,7 +95,7 @@ flowchart TD
 1. **记录起点。** 桌面端检查项目规则、Git 状态、暂存及未暂存差异和未跟踪文件。在当前任务中保留区分已有改动与本任务改动所需的最少基线，随任务传给脚本。若同一文件的修改无法可靠区分，先确认范围，保护原有工作。
 2. **规划。** SDK 返回 `ready` 和可执行步骤，或 `blocked` 和待决问题。涉及未授权的架构、公开 API、依赖或范围变动时，先交回桌面端决策。只有已明确授权且计划在范围内才进入写入。
 3. **执行。** 首次使用 `mode: "execute"`。返工使用 `mode: "resume"`、原 `sessionId` 和 `readOnly: false`。保持 `keepSkills: true` 与 `rawPrompt: false`，开启 `progress: true`。要求 Gemini 汇报修改路径、自审发现、测试命令、退出码和阻塞项。
-4. **审查。** 仅 Worker 返回 `outcome: "completed"` 且进程正常退出时进入常规审查。SDK 直接查看工作区中本任务的累计变更，覆盖新文件、暂存和未暂存内容。逐项核对验收条件、越界修改、测试结果及上轮问题。缺少必要证据时不得判定通过。
+4. **审查。** 仅本轮收到完整结果，且会话、结构、错误项、拒绝项和工作区检查通过后才进入常规审查。SDK 直接查看工作区中本任务的累计变更，覆盖新文件、暂存和未暂存内容。逐项核对验收条件、越界修改、测试结果及上轮问题。缺少必要证据时不得判定通过。
 5. **分流。** 按下表决定下一步。最多执行 5 轮，首次写入计入上限。第 5 轮仍须审查，通过则交付，仍需返工则携带剩余问题返回桌面端。禁止自动重置计数。
 
 | 审查结果 | 必须返回的内容 | 脚本动作 |
@@ -103,6 +105,14 @@ flowchart TD
 | `blocked` | 需要决定的问题、理由和影响范围 | 停止写入，交回桌面端。 |
 
 原会话返工使用 `resume: { ...result.continuation, feedback }`。反馈中的 `location`、`problem`、`expected` 和 `verify` 均为必填项。决策、签收和取消分别通过嵌套的 `resume.action` 指定 `decide`、`accept` 或 `cancel`。详见[桌面请求示例](../skills/codex-gemini-workflow/references/usage.md)。
+
+### 单次运行内复用 AGY
+
+- 首次写入前完成范围和 Git 检查，按需启动一个绑定 App 回合的 Worker，由它占用一个 Gemini 并发名额并启动 AGY。规划阻塞、签收和取消暂停都不会启动 AGY。进程句柄只在本次运行内存中存在，完全独立于 LangGraph 检查点。
+- 按 [AGY 的流式输入协议](https://antigravity.google/docs/cli/headless/)使用 `--input-format stream-json --output-format stream-json`。每次写入一条 `user`，等待当前 `result`。活动、输出、错误和工具计数按轮重置。AGY 报告累计用量，当前进程首次记录原值，后续记录可核对的增量。进程重启后不推算前一进程的用量。
+- SDK 审查期间 Worker 保持空闲，不设轮间计时器。只有图明确决定返工才继续。工作流核对 App 线程、回合与任务摘要，Worker 核对目录、权限、设置、会话和连续轮次。禁止请求重叠。每轮重新检查 Git、发现适用 Skill 并传入具体反馈。图的五轮限制不依赖 AGY 的累计计数。
+- 正常收尾时结束 AGY 标准输入，核对 AGY 和 Worker 实际退出状态，再复查工作区并签发暂停凭据。若关闭超时、丢失 IPC、提前退出或重复返回结果，终止任务并保留修改。若 SDK 此时正在审查，立即中断审查。取消、异常或宿主断开时，由私有 Job Object 回收后代进程。任何路径都不会自动重发写入。
+- 桌面明确续接时重新校验一次性凭据、会话、权限和已用轮次。首次派发用新进程的 `--conversation <sessionId>` 恢复原会话。此后自动返工仍复用该新进程。不同运行即使工作目录、回合或图 ID 相同也不共享进程。
 
 ## 4. 事件、停止与验收
 
@@ -153,6 +163,7 @@ flowchart TD
 | 5 | 使用隔离进程测试暂停与续接 | 覆盖技术决策、并发消费、工作区漂移、检查点隐私、异常退出后禁止重放、第五轮签收及取消。 |
 | 6 | 统一入口与委托 | 分析、提交点评、全权实现和追问均为零 SDK 调用，拒绝跨模式或权限升级，委托无需签收。 |
 | 7 | 流式事件和等待 | 验证来源、轮次、脱敏、队列边界、等待到期、取消、异常进程及管道清理。 |
+| 8 | AGY 进程复用 | 用真实 Windows 子进程和模拟提供方核对连续五轮的 PID、暂停续接、同回合任务隔离、授权变更、异常退出、取消和宿主断开。 |
 
 **离线开销检查**　用相同目标构造 AGY 实际 stdin 的 `message.content`，分析、指定 HEAD 点评、点评追问三个样例从 2026、2341、2075 个字符降到 942、1230、991 个字符。另传的 JSON Schema 均为 452 个字符。这些数字不含 AGY 自身上下文，不能用于估算真实账单。回归测试检查样例长度和权限规则。
 

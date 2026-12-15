@@ -6,6 +6,7 @@ import { bindCodexTurn, interruptMarker } from '../../gemini-worker/scripts/code
 import { consume, readPause, reserveWorkspace, restorePause, savePause } from './checkpoints.mjs';
 import { eventStream, terminalType } from './events.mjs';
 import { limit, parseRequest } from './contracts.mjs';
+import { createGeminiTask } from './gemini.mjs';
 import { buildGraph, recursionLimit } from './graph.mjs';
 import { capacity, inspectWorkspace } from './nodes.mjs';
 import { initial, resultOf, stop } from './state.mjs';
@@ -53,11 +54,14 @@ async function prepareResume(runtime, resume, saver, config) {
 
 export async function runWorkflow(input, options = {}) {
   const start = Date.now();
-  const { threadId, turnId, signal = new AbortController().signal, check, stderr = process.stderr,
+  const { threadId, turnId, signal: userSignal = new AbortController().signal, check, stderr = process.stderr,
     progress = event => stderr.write(JSON.stringify(event) + '\n') } = options;
+  // A lost Worker must also interrupt an SDK review that is still running.
+  const failureSignal = new AbortController();
+  const signal = AbortSignal.any([userSignal, failureSignal.signal]);
   const poll = () => { check?.(); signal.throwIfAborted(); };
   const runtime = { ...options, poll, last: initial() };
-  let ticket;
+  let ticket, gemini;
   function finish(state, { rescan = state.status === 'cancelled' } = {}) {
     runtime.workflowId ??= randomUUID();
     runtime.emit ??= eventStream(runtime.workflowId, progress);
@@ -89,6 +93,11 @@ export async function runWorkflow(input, options = {}) {
     const workflowId = resume?.workflowId ?? randomUUID();
     runtime.workflowId = workflowId;
     runtime.emit = eventStream(workflowId, progress);
+    if (task.mode === 'collaborate' && !options.worker) {
+      gemini = createGeminiTask({ threadId, turnId, signal, fail: error => failureSignal.abort(error) });
+      runtime.worker = gemini.run;
+      runtime.liveWorker = true;
+    }
     const saver = new MemorySaver();
     const config = { configurable: { thread_id: workflowId }, signal, recursionLimit, durability: 'sync' };
     const graph = buildGraph(runtime, saver);
@@ -105,7 +114,12 @@ export async function runWorkflow(input, options = {}) {
 
     const state = await graph.invoke(entry, config);
     runtime.last = state;
+    // Do not issue a ticket until both AGY and its Worker have exited cleanly.
+    const exit = await gemini?.close();
     poll();
+    if (exit && state.workerResult) {
+      state.workerResult = { code: exit.code, result: { ...state.workerResult.result, exitCode: exit.exitCode } };
+    }
     const kind = state.__interrupt__?.[0]?.value;
     if (kind) {
       const current = inspectWorkspace(runtime);
@@ -124,12 +138,16 @@ export async function runWorkflow(input, options = {}) {
     return finish(state);
   } catch (error) {
     // LangGraph may reject on abort while an adapter still owns a process.
+    failureSignal.abort(error);
+    await gemini?.close();
     await runtime.active?.catch(() => {});
     if (ticket) { consume(ticket, options.directory); ticket = undefined; }
     check?.();
-    if (signal.aborted && runtime.pendingResume) consume(runtime.pendingResume, options.directory);
-    const failure = signal.aborted ? stop('cancelled', 'user_interrupt') :
-      stop(capacity.test(error.message) ? 'model_at_capacity' : 'failed', error.message, runtime.last.feedback);
+    const cause = failureSignal.signal.reason;
+    const cancelled = userSignal.aborted || cause?.message === 'user_interrupt';
+    if (cancelled && runtime.pendingResume) consume(runtime.pendingResume, options.directory);
+    const failure = cancelled ? stop('cancelled', 'user_interrupt') :
+      stop(capacity.test(cause?.message) ? 'model_at_capacity' : 'failed', cause?.message ?? String(cause), runtime.last.feedback);
     return finish({ ...runtime.last, ...failure }, { rescan: true });
   } finally {
     runtime.lease?.release();
@@ -163,8 +181,9 @@ if (isMainEntry(import.meta.url)) {
       threadId: args[1], turnId: args[2], check: turn.check, wasInterrupted: turn.wasInterrupted, signal: controller.signal
     });
     const output = JSON.stringify(result) + '\n';
-    if (result.status === 'cancelled') {
-      // Exit closes the last kill-on-close Job handle even if inherited pipes remain open.
+    if (['cancelled', 'failed', 'model_at_capacity'].includes(result.status)) {
+      // An SDK descendant may still hold a pipe after abort (including a lost AGY during review).
+      // Flush the result and close the workflow's kill-on-close Job handle.
       process.stdout.write(output, () => process.exit(1));
     } else process.stdout.write(output);
     if (!['ready_for_acceptance', 'accepted', 'completed'].includes(result.status)) process.exitCode = 1;

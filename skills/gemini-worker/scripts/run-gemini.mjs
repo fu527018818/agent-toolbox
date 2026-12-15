@@ -15,22 +15,30 @@ export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } =
   return runWorker(geminiAdapter, options, env, { spawnFn, bindTurn });
 }
 
+function validateRequest(options) {
+  const { workflowMode = 'collaborate', taskAction = 'execute', mode, readOnly } = options;
+  const writable = taskAction === 'execute';
+  if (!['delegate', 'collaborate'].includes(workflowMode) ||
+      !(writable || (workflowMode === 'delegate' && ['analyze', 'review'].includes(taskAction))) ||
+      ![taskAction, 'resume'].includes(mode) || readOnly !== !writable ||
+      options.keepSkills !== true || options.rawPrompt !== false || options.sandbox === false ||
+      options.keepMcp || options.addDir || options.allowCommands) {
+    throw new Error('Invalid read-only or writable workflow request.');
+  }
+}
+
 if (isMainEntry(import.meta.url)) {
   if (process.env.CODEX_GEMINI_CHILD !== 'worker' || process.argv[2] !== '--codex-turn') {
     console.log(JSON.stringify({ ok: false, outcome: 'failed',
       error: 'Internal Worker only. Use @gemini in Codex App. SDK children cannot delegate.' }));
     process.exitCode = 1;
+  } else if (process.send) {
+    // The workflow's private IPC channel is scoped to this process tree.
+    const { serveTask } = await import('./task-stream.mjs');
+    serveTask(validateRequest);
   } else {
     await main(options => {
-      const { workflowMode = 'collaborate', taskAction = 'execute', mode, readOnly } = options;
-      const writable = taskAction === 'execute';
-      if (!['delegate', 'collaborate'].includes(workflowMode) ||
-          !(writable || (workflowMode === 'delegate' && ['analyze', 'review'].includes(taskAction))) ||
-          ![taskAction, 'resume'].includes(mode) || readOnly !== !writable ||
-          options.keepSkills !== true || options.rawPrompt !== false || options.sandbox === false ||
-          options.keepMcp || options.addDir || options.allowCommands) {
-        throw new Error('Invalid read-only or writable workflow request.');
-      }
+      validateRequest(options);
       return runGemini(options, { ...process.env, CODEX_GEMINI_CHILD: 'agy' }, {
         bindTurn: () => bindCodexTurn(process.argv.slice(2))
       });

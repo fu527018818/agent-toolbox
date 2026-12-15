@@ -27,6 +27,7 @@ skills/                         九个技能的入口、说明和界面元数据
     tests/                      临时 Git 工程与模拟模型测试
   gemini-worker/                工作流内部组件，不安装为独立技能
     scripts/run-gemini.mjs      本地无头调用 Antigravity CLI（agy）的执行包装脚本（默认跟随 agy 模型，屏蔽递归委托与桌面噪音）
+    scripts/task-stream.mjs     单次协作运行内串行收发 AGY 请求
     tests/                      参数构建与中断测试
   audit-refactor-project/
   code-analysis/
@@ -107,6 +108,8 @@ Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文�
 | 一般实现或修复 | `collaborate/execute`，SDK 只读规划，Gemini 实现和测试，每轮由新 SDK 线程独立审查。仅明确返工才自动续接，累计最多五轮，桌面独立验收。 |
 
 同目标、同权限的关联只读问题合并为一次请求。分析默认使用中等推理强度，可按任务指定低或高。点评使用高强度，追问沿用原设置。实现和返工保留 AGY 当前设置。
+
+协作在首次写入时启动一个 Worker 和一个 AGY 进程，SDK 审查期间保留它们，自动返工沿用同一进程和会话。任务暂停或结束后释放进程。桌面端明确续接时用原检查点和会话 ID 启动新进程。只读和全权委托仍是单次调用。意外退出时保留现场，不自动重发写入。
 
 单独提及 Gemini 不触发执行。按[桌面用法](skills/codex-gemini-workflow/references/usage.md)传入授权，使用 `run.waitForEvent()` 长等待重要事件，`run.finished` 取得结果。普通活动只更新快照。两种模式共用 Git 指纹、会话检查和取消机制。显式续接须保留原任务、权限、模式和一次性检查点。详见[流程图与验证范围](docs/codex-gemini-workflow-plan.md)。没有工作流数据库或常驻服务。协作通过审查后，桌面独立复验并提交一次验收结果。曾安装专用验收 Hook 的用户请查看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
 
