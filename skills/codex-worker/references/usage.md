@@ -32,7 +32,7 @@ On Windows, run `node install.mjs antigravity` from the repository root. This ad
 | `outputSchema` | string | omitted | Optional JSON Schema file path (`--output-schema`). |
 | `capacityThreshold` | integer >= 1 | `2` | Aborts the Codex process immediately once `Selected model is at capacity` error events reach this count, returning `abortedReason: "model_at_capacity"`. |
 | `rawPrompt` | boolean | `false` | Opt-in to skip injecting the default worker preamble into `stdin` and `developer_instructions`. |
-| `keepSkills` | boolean | `true` | Enabled by default so Codex can discover, read, and apply non-recursive skills (`SKILL.md`) while recursive delegation skills (`codex-worker`, `gemini-worker`, `claude-consult`, `claude-web`) stay blocked. Pass `false` for strict no-skills mechanical isolation. |
+| `keepSkills` | boolean | `true` | Enabled by default so Codex can discover, read, and apply non-recursive skills (`SKILL.md`) while recursive delegation skills (`codex-worker`, `codex-gemini-workflow`, `claude-consult`, `claude-web`) stay blocked. Pass `false` for strict no-skills mechanical isolation. |
 | `keepPlugins` | boolean | `false` | Keep desktop plugins from `config.toml` enabled. |
 | `keepMcp` | boolean | `false` | Keep MCP servers from `config.toml` enabled. |
 | `readOnly` | boolean | inherited or `true` | Only applies to `resume`. Set `false` for authorized edits when needed. |
@@ -44,7 +44,7 @@ On Windows, run `node install.mjs antigravity` from the repository root. This ad
 By default, every invocation inherits auth, model provider, trusted projects, and host `developer_instructions` from `$CODEX_HOME/config.toml`, allows non-recursive skill reading, and strips desktop bloat:
 
 - `--disable hooks` so Codex Desktop `Interrupt`/`SessionEnd` hooks do not fire.
-- By default (`keepSkills: true`), passes `-c skills.config=[{name="codex-worker",enabled=false},{name="gemini-worker",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]` so Codex can read and apply relevant non-recursive skills directly while recursive delegation remains blocked. When `keepSkills: false` is explicitly passed, switches to strict no-skills isolation (`--enable skip_host_skill_discovery`, `-c skills.include_instructions=false`, `-c suppress_unstable_features_warning=true`).
+- By default (`keepSkills: true`), passes `-c skills.config=[{name="codex-worker",enabled=false},{name="codex-gemini-workflow",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]` so Codex can read and apply relevant non-recursive skills directly while recursive delegation remains blocked. When `keepSkills: false` is explicitly passed, switches to strict no-skills isolation (`--enable skip_host_skill_discovery`, `-c skills.include_instructions=false`, `-c suppress_unstable_features_warning=true`).
 - By default (`rawPrompt: false`), appends the worker preamble (precedence rules, scope boundaries, self-check requirement, and ambiguity escalation) to `-c developer_instructions=...` (preserving any existing host `developer_instructions` from `config.toml`) and prepends it to every `stdin` prompt, covering `analyze`, `execute`, `review`, and `resume`.
 - `-c notify=[]` so desktop turn-ended notifications do not fire.
 - Auto-disables `[plugins.*]` and `[mcp_servers.*]` entries found in `$CODEX_HOME/config.toml` via `-c ...enabled=false` unless explicitly kept.

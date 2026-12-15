@@ -12,21 +12,19 @@ export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } =
 }
 
 if (isMainEntry(import.meta.url)) {
-  if (process.argv[2] === '--stream') {
-    const { runStream } = await import('./stream.mjs');
-    let turn;
-    try {
-      turn = bindCodexTurn(process.argv.slice(3));
-      process.exitCode = await runStream({ checkTurn: turn?.check });
-    } catch (error) {
-      process.stdout.write(JSON.stringify({ ok: false, outcome: 'failed', error: error.message }) + '\n');
-      process.exitCode = 1;
-    } finally {
-      turn?.close();
-    }
+  if (process.env.CODEX_GEMINI_CHILD !== 'worker' || process.argv[2] !== '--codex-turn') {
+    console.log(JSON.stringify({ ok: false, outcome: 'failed',
+      error: 'Internal Worker only. Use @gemini in Codex App. SDK children cannot delegate.' }));
+    process.exitCode = 1;
   } else {
-    await main(options => runGemini(options, process.env, {
-      bindTurn: () => bindCodexTurn(process.argv.slice(2))
-    }));
+    await main(options => {
+      if (!['execute', 'resume'].includes(options.mode) || options.readOnly !== false ||
+          options.keepSkills !== true || options.rawPrompt !== false) {
+        throw new Error('Expected a writable workflow request with project skills enabled.');
+      }
+      return runGemini(options, { ...process.env, CODEX_GEMINI_CHILD: 'agy' }, {
+        bindTurn: () => bindCodexTurn(process.argv.slice(2))
+      });
+    });
   }
 }

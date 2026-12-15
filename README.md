@@ -6,7 +6,7 @@
 
 ```text
 shared/worker/                  两个本地 Worker 共用的协作规范、请求校验、执行与结果处理
-skills/                         九个技能的入口，说明和界面元数据均为英文
+skills/                         九个技能的入口、说明和界面元数据
   claude-web/
     scripts/vnc.cjs             本地执行，随技能一起安装
   claude-consult/
@@ -17,10 +17,14 @@ skills/                         九个技能的入口，说明和界面元数据
     scripts/run-codex.mjs       本地无头调用 Codex CLI 的执行包装脚本（默认允许非递归技能，屏蔽递归委托与桌面噪音）
     references/
     tests/                      参数构建与 JSONL 解析测试
-  gemini-worker/
+  codex-gemini-workflow/
+    scripts/workflow.mjs        Windows 本地规划、实现、返工和独立审查
+    references/
+    tests/                      临时 Git 工程与模拟模型测试
+  gemini-worker/                工作流内部组件，不安装为独立技能
     scripts/run-gemini.mjs      本地无头调用 Antigravity CLI（agy）的执行包装脚本（默认跟随 agy 模型，屏蔽递归委托与桌面噪音）
     references/
-    tests/                      参数构建与 stream-json 解析测试
+    tests/                      参数构建、守卫与中断测试
   audit-refactor-project/
   code-analysis/
   concise-plan-docs/
@@ -44,7 +48,7 @@ install.mjs                     本地技能目录链接安装器
 tests/                          本地安装器的隔离测试
 ```
 
-两个 Worker 各自保留技能入口、CLI 适配器和用法说明，运行时依赖仓库的 `shared/worker/`。请通过安装器引用仓库，单独复制 Worker 子目录会缺少公共模块。在仓库根目录运行 `node skills/codex-worker/scripts/run-codex.mjs --protocol` 或 `node skills/gemini-worker/scripts/run-gemini.mjs --protocol` 即可查看同一份规则。
+Gemini 工作流与 Codex Worker 运行时依赖仓库的 `shared/worker/`。请通过安装器引用仓库，单独复制技能子目录会缺少公共模块。两者共用[协作协议](shared/worker/protocol.md)。
 
 `server/skills.json` 只选取技能名称。部署时从 `skills/` 读取源码，安装到服务器。
 
@@ -57,7 +61,7 @@ tests/                          本地安装器的隔离测试
 | Tidy Code | `skills/tidy-code` | Codex、Cursor、Claude、Antigravity |
 | Claude Analysis, Codex Execution | `skills/claude-consult` | 本地 Codex |
 | Claude Web | `skills/claude-web` | 本地 Codex |
-| Gemini Worker | `skills/gemini-worker` | 本地 Codex |
+| [Gemini](skills/codex-gemini-workflow/SKILL.md) | `skills/codex-gemini-workflow` | 本地 Windows Codex App |
 | Codex Worker | `skills/codex-worker` | 本地 Antigravity |
 
 Caveman、Find Skills、Codex 自带的 `.system` 技能和插件缓存不在本次范围内。
@@ -72,13 +76,13 @@ node install.mjs codex cursor
 
 安装器给完整技能目录建立链接：Windows 使用 Junction，其他系统使用目录符号链接。修改仓库文件后，工具通过链接读取同一份源码；通过链接编辑也会修改仓库。
 
-Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node install.mjs codex`（Gemini Worker）或 `node install.mjs antigravity`（Codex Worker）。两者共用 `shared/worker/node_modules` 下的 Koffi 3.5.0。首次安装需要 npm 和对应架构的预编译包，安装器按锁文件执行 `npm ci` 并禁用安装脚本。依赖齐全时跳过安装。仅安装 Cursor、Claude 或使用非 Windows 系统时不会安装此依赖。
+Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node install.mjs codex`（Gemini 工作流）或 `node install.mjs antigravity`（Codex Worker）。两者共用 `shared/worker/node_modules` 下的 Koffi 3.5.0。首次安装需要 npm 和对应架构的预编译包，安装器按锁文件执行 `npm ci` 并禁用安装脚本。依赖齐全时跳过安装。仅安装 Cursor、Claude 或使用非 Windows 系统时不会安装此依赖。
 
 已有目录链接的用户拉取更新后也需安装一次依赖。重新运行安装器时，若已安装的 Koffi 包清单缺失、无法解析或版本不符，或运行所需文件缺失、为空，安装器会按锁文件重装。若只需强制重装依赖，可运行 `npm ci --prefix shared/worker --ignore-scripts --include=optional`。Worker 启动时不会自动下载依赖。全局环境和业务项目均无需安装 Koffi。
 
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 八个技能（不含 `codex-worker`）；本机入口为 `D:\codex\home\skills` |
+| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 八个技能（不含 `codex-worker`），本机入口为 `D:\codex\home\skills` |
 | Cursor | `~/.cursor/skills/` | 表中的五个开发技能 |
 | 本地 Claude | `~/.claude/skills/` | 五个开发技能；显式运行 `node install.mjs claude` 安装 |
 | Antigravity | `~/.gemini/config/skills.json` | 五个开发技能 + `codex-worker`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
@@ -89,12 +93,16 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 `claude-web` 使用随附的 `scripts/vnc.cjs` 操作现有 noVNC 桌面，需要 Node.js 22+ 和 Chrome/Edge/Chromium，无需额外 npm 包。
 
+### Codex 与 Gemini 协作实现
+
+Windows 上执行 `node install.mjs codex` 会按锁文件将 Codex SDK 和平台 CLI 安装到新 Skill 自己的 `node_modules`。需要 Node.js 22+。按[桌面启动与验收](skills/codex-gemini-workflow/references/usage.md)显式授权后，SDK 只读规划，Gemini 实现和验证，SDK 每轮独立审查。最多五轮，最后由桌面端验收。`@gemini` 实现请求统一走此流程。升级时自动移除指向本仓库的旧 `gemini-worker` 链接，保留个人目录。安装器不会启用或信任[可选验收守卫](skills/codex-gemini-workflow/references/usage.md#验收守卫)。
+
 ### Windows 停止联动
 
 两个 Worker 共用 `shared/worker/job.mjs` 的 Windows 进程管理逻辑。每次受管调用由专用 Node 进程通过 Koffi 创建私有 Job Object，在启动 CLI 前绑定自身。正常退出、异常退出或被强制终止时，Windows 会回收这一组进程。已写入的文件会保留。绑定失败时不会启动 CLI。普通模块导入、`--protocol` 和 `dryRun` 不加载原生库。
 
 - **AGY 调用 Codex** 时，直接在 AGY 的命令工具中启动 Worker。运行 `node install.mjs antigravity` 会将独立的 `Stop` 钩子合并到 `~/.gemini/config/hooks.json`，保留其他钩子。AGY 可以直接结束命令，也可以通过 `USER_CANCELED` 通知当前会话的 Worker。会话隔离和限制见 [Codex Worker 停止说明](skills/codex-worker/references/usage.md#stop-and-cancellation)。
-- **Codex 调用 Gemini** 时须传入当前会话和回合 ID。Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.mjs`。同一回合的已绑定 Worker 收到中断信号后会退出。配置要求、备用信号和限制见 [Gemini Worker 停止说明](skills/gemini-worker/references/usage.md#stop-and-cancellation)。
+- **Codex 调用 Gemini** 时须传入当前会话和回合 ID。Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.mjs`。同一回合的已绑定 Worker 收到中断信号后会退出。配置要求、备用信号和限制见 [工作流停止说明](skills/codex-gemini-workflow/references/usage.md#停止与取消)。
 
 配置 Codex 端的共用停止钩子时，请按以下步骤操作。
 
@@ -136,8 +144,11 @@ node --test tests/install_test.mjs
 # Windows 上在临时副本中验证首次安装、依赖恢复和目录链接，会调用 npm
 node --test tests/worker_install_test.mjs
 
+# 协作流程与桌面验收，Windows 进程测试需先安装锁定依赖，不调用真实模型
+node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/gemini-worker/tests/guard_test.mjs
+
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/stream_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs

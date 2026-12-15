@@ -1,0 +1,8 @@
+{
+  "name": "agent-toolbox-codex-gemini-workflow",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@openai/codex-sdk": "0.177.4"
+  }
+}

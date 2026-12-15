@@ -22,6 +22,9 @@ test('link selected skills, preserve local data, and repeat without replacing li
     await fs.mkdir(legacy, { recursive: true });
     await fs.writeFile(path.join(legacy, 'connection.json'), JSON.stringify(config));
     await fs.mkdir(path.join(codexSkills, '.system'), { recursive: true });
+    const former = path.join(codexSkills, 'gemini-worker');
+    const transport = path.join(repository, 'skills/gemini-worker');
+    await fs.symlink(transport, former, process.platform === 'win32' ? 'junction' : 'dir');
     await fs.writeFile(path.join(codexSkills, '.system', 'keep'), 'system data');
     await fs.mkdir(path.join(cursorSkills, 'personal'), { recursive: true });
     await fs.writeFile(path.join(cursorSkills, 'personal', 'SKILL.md'), 'personal skill');
@@ -33,6 +36,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
       { env: environment, windowsHide: true, encoding: 'utf8' }));
     const first = invoke();
     assert.equal(first.linked.filter(x => x.agent === 'codex').length, 8);
+    assert.deepEqual(first.linked.filter(x => x.skill === 'codex-gemini-workflow').map(x => x.agent), ['codex']);
     assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 5);
     assert.equal(first.linked.filter(x => x.agent === 'claude').length, 5);
     assert.equal(first.configured.length, process.platform === 'win32' ? 2 : 1);
@@ -45,7 +49,13 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(await fs.readFile(path.join(codexSkills, '.system', 'keep'), 'utf8'), 'system data');
     assert.equal(await fs.readFile(path.join(cursorSkills, 'personal', 'SKILL.md'), 'utf8'), 'personal skill');
     assert.equal(await fs.lstat(path.join(codexSkills, 'codex-worker')).catch(e => e.code), 'ENOENT');
-    assert.equal((await fs.lstat(path.join(codexSkills, 'gemini-worker'))).isSymbolicLink(), true);
+    assert.deepEqual(first.retired, [path.join(await fs.realpath(codexSkills), 'gemini-worker')]);
+    await assert.rejects(fs.lstat(former), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(path.join(transport, 'SKILL.md')), { code: 'ENOENT' });
+    assert.ok((await fs.stat(path.join(transport, 'scripts/run-gemini.mjs'))).isFile());
+    const entry = path.join(codexSkills, 'codex-gemini-workflow');
+    assert.match(await fs.readFile(path.join(entry, 'SKILL.md'), 'utf8'), /@gemini/);
+    assert.ok((await fs.stat(path.join(entry, 'scripts/workflow.mjs'))).isFile());
     assert.equal(await fs.lstat(path.join(cursorSkills, 'claude-consult')).catch(e => e.code), 'ENOENT');
     assert.equal(await fs.lstat(path.join(cursorSkills, 'claude-web')).catch(e => e.code), 'ENOENT');
     assert.equal(await fs.lstat(path.join(cursorSkills, 'codex-worker')).catch(e => e.code), 'ENOENT');
@@ -61,6 +71,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.deepEqual(agyConfig.entries[0], { path: '~/personal-skills' });
     assert.equal(agyConfig.entries[1].include_only.includes('codex-worker'), true);
     assert.equal(agyConfig.entries[1].include_only.includes('gemini-worker'), false);
+    assert.equal(agyConfig.entries[1].include_only.includes('codex-gemini-workflow'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-consult'), false);
     assert.equal(agyConfig.entries[1].include_only.includes('claude-web'), false);
 
@@ -82,8 +93,8 @@ test('link selected skills, preserve local data, and repeat without replacing li
     }
 
     const protocol = await fs.readFile(path.join(repository, 'shared', 'worker', 'protocol.md'), 'utf8');
-    for (const [worker, root] of [['gemini', codexSkills], ['codex', agyConfig.entries[1].path]]) {
-      const entry = path.join(root, worker + '-worker', 'scripts', 'run-' + worker + '.mjs');
+    {
+      const entry = path.join(agyConfig.entries[1].path, 'codex-worker/scripts/run-codex.mjs');
       const options = { env: environment, windowsHide: true, encoding: 'utf8', cwd: fixture };
       assert.equal(execFileSync(process.execPath, [entry, '--protocol'], options), protocol);
       const result = execFileSync(process.execPath, [entry], {
@@ -104,6 +115,11 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(repeated.configured, undefined);
     assert.deepEqual(JSON.parse(await fs.readFile(hooksFile, 'utf8')), hooks);
     assert.equal(repeated.backups, undefined);
+    assert.equal(repeated.retired, undefined);
+    await fs.mkdir(former);
+    await fs.writeFile(path.join(former, 'personal'), 'unrelated');
+    assert.equal(invoke().retired, undefined);
+    assert.equal(await fs.readFile(path.join(former, 'personal'), 'utf8'), 'unrelated');
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);
   } finally {
     if (path.dirname(fixture) !== path.resolve(os.tmpdir())) throw new Error('Unexpected fixture cleanup path.');

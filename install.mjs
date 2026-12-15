@@ -7,7 +7,7 @@ import { defaultConnectionFile } from './skills/claude-consult/scripts/consult.m
 
 const sources = fileURLToPath(new URL('./skills/', import.meta.url));
 const developmentSkills = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'tidy-code'];
-const codexSkills = [...developmentSkills, 'claude-consult', 'claude-web', 'gemini-worker'];
+const codexSkills = [...developmentSkills, 'claude-consult', 'claude-web', 'codex-gemini-workflow'];
 const antigravitySkills = [...developmentSkills, 'codex-worker'];
 const codexHome = process.env.CODEX_HOME || path.join(homedir(), '.codex');
 const profiles = {
@@ -53,6 +53,36 @@ async function installWorkerDependencies() {
     }
     return true;
   }
+  await provision(root, installed, `Koffi ${version} (${native})`);
+}
+
+async function installWorkflowDependencies() {
+  const root = path.join(sources, 'codex-gemini-workflow');
+  const modules = path.join(root, 'node_modules', '@openai');
+  const version = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')).dependencies['@openai/codex-sdk'];
+  const native = 'codex-win32-' + process.arch;
+  const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
+  async function installed() {
+    try {
+      for (const name of ['codex-sdk', 'codex', native]) {
+        const manifest = JSON.parse(await fs.readFile(path.join(modules, name, 'package.json'), 'utf8'));
+        if (manifest.version !== (name === native ? version + '-win32-' + process.arch : version)) return false;
+      }
+      for (const file of ['codex-sdk/dist/index.js', `${native}/vendor/${triple}/bin/codex.exe`,
+        `${native}/vendor/${triple}/codex-package.json`]) {
+        const stat = await info(path.join(modules, file));
+        if (!stat?.isFile() || !stat.size) return false;
+      }
+      return true;
+    } catch (error) {
+      if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
+      throw error;
+    }
+  }
+  await provision(root, installed, `Codex SDK ${version} (${native})`);
+}
+
+async function provision(root, installed, label) {
   if (await installed()) return;
 
   // A bundled Node may use npm from a different installation on PATH.
@@ -62,7 +92,7 @@ async function installWorkerDependencies() {
     if (!path.isAbsolute(cli) || !await info(cli)) continue;
     execFileSync(process.execPath, [cli, 'ci', '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund'],
       { cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
-    if (!await installed()) throw new Error(`Incomplete Koffi ${version} installation (${native}) after npm ci in ${root}.`);
+    if (!await installed()) throw new Error(`Incomplete ${label} installation after npm ci in ${root}.`);
     return;
   }
   throw new Error(`Cannot find npm. Run npm ci --ignore-scripts --include=optional in ${root} and retry.`);
@@ -70,6 +100,7 @@ async function installWorkerDependencies() {
 
 if (process.platform === 'win32' && selected.some(name => name === 'codex' || name === 'antigravity')) {
   await installWorkerDependencies();
+  if (selected.includes('codex')) await installWorkflowDependencies();
 }
 
 // Keep machine configuration outside linked source directories.
@@ -81,6 +112,7 @@ if (selected.includes('codex') && !await info(defaultConnectionFile) && await in
 }
 
 const installed = [];
+const retired = [];
 const configured = [];
 const backups = {};
 
@@ -153,9 +185,24 @@ for (const agent of selected) {
     await fs.symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
     installed.push({ agent, skill: name, target, source });
   }
+  if (agent === 'codex') {
+    // Retire only this checkout's former skill link. The target still contains
+    // the internal AGY transport and existing Hook commands point there.
+    const legacy = path.join(directory, 'gemini-worker');
+    if ((await info(legacy))?.isSymbolicLink()) {
+      const real = await fs.realpath(legacy).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (real && path.relative(real, await fs.realpath(path.join(sources, 'gemini-worker'))) === '') {
+        await fs.unlink(legacy);
+        retired.push(legacy);
+      }
+    }
+  }
 }
 console.log(JSON.stringify({
   linked: installed,
+  ...(retired.length ? { retired } : {}),
   ...(configured.length ? { configured } : {}),
   connectionFile: defaultConnectionFile,
   ...(Object.keys(backups).length ? { backups } : {})

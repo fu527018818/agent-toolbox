@@ -12,7 +12,7 @@ export function buildWorkerPreamble(keepSkills = true) {
     'Worker execution rules:',
     '- Execute only the assigned task within the stated goals, scope, and command boundaries.',
     ...skillRules,
-    '- Never invoke recursive delegation skills (such as codex-worker, gemini-worker, claude-consult, or claude-web), run codex/agy CLIs, or delegate to other agents.',
+    '- Never invoke recursive delegation skills (such as codex-worker, codex-gemini-workflow, claude-consult, or claude-web), run codex/agy CLIs, or delegate to other agents.',
     '- Do not widen scope, redesign unrelated code, or perform unrequested refactors.',
     '- If the target repository contains AGENTS.md, read it before editing files so repository rules and PreToolUse hooks are satisfied.',
     '- Check the proposed approach independently. Raise material objections to the lead with concrete evidence, likely impact and a feasible alternative or a check that could resolve uncertainty. Revise your recommendation when the evidence changes.',

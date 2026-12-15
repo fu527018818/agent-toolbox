@@ -7,7 +7,7 @@ import { buildPrompt, buildWorkerPreamble } from '../../../shared/worker/prompt.
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']);
 const MODEL_CAPACITY_RE = /selected model is at capacity\b/i;
-const BLOCKED_RECURSIVE_SKILLS = ['codex-worker', 'gemini-worker', 'claude-consult', 'claude-web'];
+const BLOCKED_RECURSIVE_SKILLS = ['codex-worker', 'codex-gemini-workflow', 'claude-consult', 'claude-web'];
 const BLOCKED_SKILLS_CONFIG = `skills.config=[${BLOCKED_RECURSIVE_SKILLS.map((name) => `{name="${name}",enabled=false}`).join(',')}]`;
 
 export function resolveCodexHome(env = process.env) {

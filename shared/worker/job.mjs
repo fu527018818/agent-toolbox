@@ -45,9 +45,10 @@ function bindWindowsJob() {
 
 // Only a dedicated Windows CLI may own the job. The OS closes its last handle
 // even when the host terminates the wrapper without running JS cleanup.
-export function bindWorkerJob(host, interrupted) {
+export function bindWorkerJob(host, interrupted, onInterrupt) {
   function check() {
     if (!interrupted()) return;
+    if (onInterrupt) return onInterrupt();
     const message = { ok: false, outcome: 'failed', abortedReason: 'user_interrupt',
       error: host + ' interrupted this turn. Inspect changes before resuming.' };
     try { fs.writeSync(1, JSON.stringify(message) + '\n'); }

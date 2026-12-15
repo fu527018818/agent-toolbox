@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { bindWorkerJob } from '../../../shared/worker/job.mjs';
+import { turnGuard } from './guard.mjs';
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
@@ -39,7 +40,7 @@ function interruptedTurn(threadId, turnId) {
 
 // Only use in the dedicated CLI process. Closing this process also closes the
 // last job handle, including when AGY has exited and descendants are still alive.
-export function bindCodexTurn(args) {
+export function bindCodexTurn(args, onInterrupt) {
   const thread = process.env.CODEX_THREAD_ID;
   if (!args.length && (!thread || process.platform !== 'win32')) return;
   if (args.length !== 3 || args[0] !== '--codex-turn') {
@@ -55,5 +56,7 @@ export function bindCodexTurn(args) {
   const dir = path.dirname(path.dirname(marker));
   fs.mkdirSync(dir, { recursive: true });
   const interrupted = interruptedTurn(threadId, turnId);
-  return bindWorkerJob('Codex', () => fs.existsSync(marker) || interrupted?.());
+  const guard = turnGuard(threadId, turnId);
+  const job = bindWorkerJob('Codex', () => fs.existsSync(marker) || guard.cancelled() || interrupted?.(), onInterrupt);
+  return { ...job, guard };
 }

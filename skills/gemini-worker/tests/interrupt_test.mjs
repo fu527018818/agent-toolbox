@@ -48,18 +48,23 @@ test('cancellation identity includes both the Codex thread and turn', () => {
   assert.throws(() => interruptMarker(thread, '../other'), /UUID/);
 });
 
-test('Codex CLI rejects missing or mismatched binding before launch and still supports dry runs', windows, () => {
+test('only the bound workflow can start the internal worker, never a standalone or stream request', windows, () => {
   const thread = randomUUID();
-  const run = (args, dryRun = false) => spawnSync(process.execPath, [cli, ...args], {
-    env: { ...process.env, CODEX_THREAD_ID: thread, AGY_BIN: 'no-agy-in-this-test' },
-    input: JSON.stringify({ prompt: 'test', dryRun }), encoding: 'utf8', windowsHide: true
+  const run = (args, child, mode = 'execute') => spawnSync(process.execPath, [cli, ...args], {
+    env: { ...process.env, CODEX_THREAD_ID: thread, CODEX_GEMINI_CHILD: child, AGY_BIN: 'no-agy-in-this-test' },
+    input: JSON.stringify({ prompt: 'test', mode, keepSkills: true, rawPrompt: false, readOnly: false }),
+    encoding: 'utf8', windowsHide: true
   });
-  assert.match(JSON.parse(run([]).stdout).error, /--codex-turn/);
-  assert.match(JSON.parse(run(['--stream', '--codex-turn', randomUUID(), randomUUID()]).stdout).error, /Wrong Codex thread/);
-  assert.equal(JSON.parse(run([], true).stdout).dryRun, true);
+  const args = ['--codex-turn', thread, randomUUID()];
+  for (const direct of [run([]), run(args), run(['--stream', ...args], 'worker'), run(args, 'agy')]) {
+    assert.equal(direct.status, 1);
+    assert.match(JSON.parse(direct.stdout).error, /@gemini/);
+  }
+  assert.match(JSON.parse(run(args, 'worker', 'analyze').stdout).error, /writable workflow/);
+  assert.match(JSON.parse(run(['--codex-turn', randomUUID(), randomUUID()], 'worker').stdout).error, /Wrong Codex thread/);
 });
 
-test('Windows turn cancellation covers both CLI modes and keeps other work alive', windows, async t => {
+test('Windows turn cancellation covers execution and repair and keeps other work alive', windows, async t => {
   const { root, exe, start: launch } = workerFixture(t, cli);
   const thread = randomUUID(), turn = randomUUID(), other = randomUUID(), both = randomUUID();
   const chat = path.dirname(path.dirname(interruptMarker(thread, turn)));
@@ -69,17 +74,19 @@ test('Windows turn cancellation covers both CLI modes and keeps other work alive
     for (const dir of [path.join(chat, 'cancelled-turns'), chat]) if (fs.existsSync(dir)) fs.rmdirSync(dir);
   });
 
-  function start(id, stream = false) {
-    const args = [...(stream ? ['--stream'] : []), '--codex-turn', thread, id];
-    return launch({ CODEX_THREAD_ID: thread, AGY_BIN: exe }, { args, stream });
+  function start(id, repair = false) {
+    const args = ['--codex-turn', thread, id];
+    const request = { mode: repair ? 'resume' : 'execute', sessionId: repair ? 'fixture' : undefined,
+      keepSkills: true, rawPrompt: false, readOnly: false };
+    return launch({ CODEX_THREAD_ID: thread, CODEX_GEMINI_CHILD: 'worker', AGY_BIN: exe }, { args, request });
   }
 
   function interrupt(id) {
     notifyHook('Interrupt', thread, id);
   }
 
-  const single = start(turn), stream = start(other, true);
-  const a = await started(single), b = await started(stream);
+  const single = start(turn), repair = start(other, true);
+  const a = await started(single), b = await started(repair);
   interrupt(turn);
   await cancelled(single, a);
   assert.ok(b.every(alive));
@@ -87,7 +94,7 @@ test('Windows turn cancellation covers both CLI modes and keeps other work alive
   await cancelled(late, []);
   assert.equal(fs.existsSync(late.file), false);
   interrupt(other);
-  await cancelled(stream, b);
+  await cancelled(repair, b);
   const first = start(both), second = start(both, true);
   const firstIds = await started(first), secondIds = await started(second);
   interrupt(both);

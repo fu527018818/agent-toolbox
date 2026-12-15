@@ -19,7 +19,8 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
     const opts = { cwd: tmp, env, encoding: 'utf8', windowsHide: true };
     const install = target => JSON.parse(execFileSync(process.execPath, [path.join(repo, 'install.mjs'), target], opts));
     try {
-      for (const file of ['install.mjs', 'shared/worker', 'skills/claude-consult/scripts', 'skills/gemini-worker/scripts']) {
+      for (const file of ['install.mjs', 'shared/worker', 'hooks/skill-gate.mjs', 'skills/claude-consult/scripts',
+        'skills/gemini-worker/scripts', 'skills/codex-gemini-workflow']) {
         await fs.cp(path.join(source, file), path.join(repo, file), {
           recursive: true, filter: file => path.basename(file) !== 'node_modules'
         });
@@ -30,7 +31,29 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
       install('cursor');
       install('claude');
       await assert.rejects(fs.stat(modules), { code: 'ENOENT' });
+      const workflow = path.join(repo, 'skills/codex-gemini-workflow');
+      const sdk = path.join(workflow, 'node_modules/@openai/codex-sdk/dist/index.js');
+      install('antigravity');
+      await assert.rejects(fs.stat(sdk), { code: 'ENOENT' });
       install('codex');
+      const linked = path.join(env.CODEX_HOME, 'skills/codex-gemini-workflow');
+      const probe = path.join(tmp, 'resolve.mjs');
+      await fs.writeFile(probe, [
+        "import {pathToFileURL} from 'node:url';",
+        "const root = pathToFileURL(process.argv[2]).href;",
+        "const { createCodex } = await import(root + '/scripts/codex.mjs');",
+        "const { workerCli } = await import(root + '/scripts/gemini.mjs');",
+        "console.log(JSON.stringify([typeof (await createCodex()).startThread, workerCli]));"
+      ].join('\n'));
+      const resolve = () => JSON.parse(execFileSync(process.execPath, [probe, linked], opts));
+      assert.deepEqual(resolve(), ['function', await fs.realpath(path.join(repo, 'skills/gemini-worker/scripts/run-gemini.mjs'))]);
+      const keepSdk = path.join(workflow, 'node_modules/keep');
+      await fs.writeFile(keepSdk, 'unchanged');
+      install('codex');
+      assert.equal(await fs.readFile(keepSdk, 'utf8'), 'unchanged');
+      await fs.unlink(sdk);
+      install('codex');
+      assert.equal(resolve()[0], 'function');
       const native = path.join(modules, '@koromix', 'koffi-win32-' + process.arch);
       const binary = path.join(native, 'win32_' + process.arch, 'koffi.node');
       assert.ok((await fs.stat(binary)).size > 0);
@@ -40,12 +63,13 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
       assert.deepEqual(install('codex').linked, []);
       assert.equal(await fs.readFile(sentinel, 'utf8'), 'same');
 
-      const cli = path.join(env.CODEX_HOME, 'skills/gemini-worker/scripts/run-gemini.mjs');
+      await assert.rejects(fs.lstat(path.join(env.CODEX_HOME, 'skills/gemini-worker')), { code: 'ENOENT' });
+      const [, cli] = resolve();
       const thread = randomUUID();
       const run = dryRun => {
         const result = spawnSync(process.execPath, [cli, '--codex-turn', thread, randomUUID()], {
-          ...opts, env: { ...env, CODEX_THREAD_ID: thread, AGY_BIN: path.join(tmp, 'missing-agy.exe') },
-          input: JSON.stringify({ prompt: 'test', dryRun })
+          ...opts, env: { ...env, CODEX_GEMINI_CHILD: 'worker', CODEX_THREAD_ID: thread, AGY_BIN: path.join(tmp, 'missing-agy.exe') },
+          input: JSON.stringify({ mode: 'execute', readOnly: false, keepSkills: true, rawPrompt: false, prompt: 'test', dryRun })
         });
         return JSON.parse(result.stdout);
       };
