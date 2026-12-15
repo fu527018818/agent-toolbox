@@ -37,6 +37,7 @@ function setup(idleMs) {
   const done = runStream({
     input, output, idleMs,
     spawnFn(command, args, settings) {
+      assert.equal(settings.windowsHide, true);
       launches.push({ args, cwd: settings.cwd });
       return child;
     }

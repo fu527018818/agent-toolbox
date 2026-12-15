@@ -26,8 +26,10 @@ export function buildWorkerPreamble(keepSkills = true) {
 
 export const WORKER_PREAMBLE = buildWorkerPreamble(true);
 
-export function buildPrompt(prompt, { rawPrompt = false, keepSkills = true } = {}) {
+export function buildPrompt(prompt, { rawPrompt = false, keepSkills = true, extraRules = [] } = {}) {
   const text = String(prompt ?? '').trim();
   if (!text) throw new Error('prompt is required and must be non-empty.');
-  return rawPrompt ? text : `${buildWorkerPreamble(keepSkills)}\n\n---\n\n${text}`;
+  if (rawPrompt) return text;
+  const preamble = [buildWorkerPreamble(keepSkills), ...extraRules].join('\n');
+  return `${preamble}\n\n---\n\n${text}`;
 }

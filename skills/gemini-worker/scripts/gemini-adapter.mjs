@@ -18,6 +18,8 @@ const READ_ONLY_GIT_ALLOW_RULES = [
   'command(regex:^git\\s+branch(\\s+--show-current)?$)'
 ];
 
+const READ_ONLY_GIT_GUIDANCE = '- Run each Git command directly in its own tool call. Start with `git` (e.g. `git status --short`). Do not wrap commands in `cmd /c` or another shell.';
+
 function normalizeStringList(value) {
   if (!Array.isArray(value)) return [];
   return value.map((item) => String(item ?? '').trim()).filter(Boolean);
@@ -101,14 +103,12 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
   const keepMcp = Boolean(options.keepMcp);
   const sandbox = options.sandbox !== false;
 
-  let userPrompt;
-  if (mode === 'review') {
-    const promptText = String(options.prompt ?? '').trim();
-    const reviewBody = buildReviewPrompt(review, promptText);
-    userPrompt = buildPrompt(reviewBody, { rawPrompt, keepSkills });
-  } else {
-    userPrompt = buildPrompt(options.prompt, { rawPrompt, keepSkills });
-  }
+  const body = mode === 'review'
+    ? buildReviewPrompt(review, String(options.prompt ?? '').trim())
+    : options.prompt;
+  const userPrompt = buildPrompt(body, {
+    rawPrompt, keepSkills, extraRules: readOnly ? [READ_ONLY_GIT_GUIDANCE] : []
+  });
 
   const settings = buildSessionSettings({
     readOnly,

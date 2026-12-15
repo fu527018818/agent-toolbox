@@ -70,7 +70,14 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
       const preview = await dry(stage);
       const writable = stage.readOnly === false;
       assert.equal(preview.readOnly, !writable);
-      assert.equal(preview.stdinPrompt, buildWorkerPreamble() + '\n\n---\n\n' + stage.prompt);
+      const [preamble, task] = preview.stdinPrompt.split('\n\n---\n\n');
+      assert.equal(task, stage.prompt);
+      if (!codex && !writable) {
+        assert.ok(preamble.startsWith(buildWorkerPreamble() + '\n'));
+        assert.match(preamble, /Run each Git command directly.*`cmd \/c`/);
+      } else {
+        assert.equal(preamble, buildWorkerPreamble());
+      }
       if (codex) {
         const policy = writable ? 'workspace-write' : 'read-only';
         assert.ok(preview.args.includes(policy) || preview.args.includes(`sandbox_mode="${policy}"`));

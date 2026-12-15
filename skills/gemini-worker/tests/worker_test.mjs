@@ -61,6 +61,7 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
     assert.equal(execute.effort, null);
     assert.equal(execute.args.includes('--effort'), false);
     assert.equal(execute.readOnly, false);
+    assert.doesNotMatch(execute.stdinPrompt, /cmd \/c/);
     assert.equal(execute.args[execute.args.indexOf('--mode') + 1], 'accept-edits');
     assert.equal(execute.args[execute.args.indexOf('--model') + 1], 'gemini-4-neon-high');
     assert.equal(execute.args[execute.args.indexOf('--json-schema') + 1], '{"type":"object"}');
@@ -88,6 +89,7 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
 
     const reviewDefault = buildGeminiInvocation({ mode: 'review', cwd: tmp });
     assert.match(reviewDefault.stdinPrompt, /uncommitted working-tree and staged changes/);
+    assert.match(reviewDefault.stdinPrompt, /Run each Git command directly.*Do not wrap commands in `cmd \/c`/);
 
     const reviewCommit = buildGeminiInvocation({ mode: 'review', cwd: tmp, review: { commit: 'abc1234' } });
     assert.match(reviewCommit.stdinPrompt, /git show abc1234/);
@@ -215,7 +217,10 @@ test('runGemini aborts immediately on repeated capacity errors and ignores quote
       { mode: 'analyze', cwd: tmp, prompt: 'Test capacity abort.' },
       process.env,
       {
-        spawnFn: (_cmd, _args, spawnOpts) => spawn(process.execPath, [mockScript], spawnOpts)
+        spawnFn: (_cmd, _args, spawnOpts) => {
+          assert.equal(spawnOpts.windowsHide, true);
+          return spawn(process.execPath, [mockScript], spawnOpts);
+        }
       }
     );
     const elapsed = Date.now() - started;

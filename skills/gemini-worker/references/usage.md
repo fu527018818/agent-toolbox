@@ -6,14 +6,26 @@ Run `node scripts/run-gemini.mjs --protocol` from this skill for common access, 
 
 ## Stop and cancellation
 
-On Windows, launch each managed worker as a dedicated Node process. Obtain the two identifiers for the current Codex turn in the Node REPL:
+On Windows, launch each managed worker as a dedicated Node process. Hide the outer process when spawning it. The wrapper can only hide its own children. In the Codex Node REPL, set `cli` to the absolute path of `run-gemini.mjs` and `request` to the request object, then run:
 
 ```js
+const { spawn } = await import("node:child_process");
 const { thread_id, turn_id } = nodeRepl.requestMeta["x-codex-turn-metadata"];
-nodeRepl.write(JSON.stringify([thread_id, turn_id]));
+const worker = spawn("node", [cli, "--codex-turn", thread_id, turn_id], {
+  cwd: request.cwd, windowsHide: true, stdio: "pipe"
+});
+let stdout = "", stderr = "";
+worker.stdout.setEncoding("utf8").on("data", chunk => stdout += chunk);
+worker.stderr.setEncoding("utf8").on("data", chunk => stderr += chunk);
+const finished = new Promise((resolve, reject) => {
+  worker.once("error", reject);
+  worker.stdin.once("error", reject);
+  worker.once("close", code => resolve({ code, stdout, stderr }));
+});
+worker.stdin.end(JSON.stringify(request));
 ```
 
-Pass those exact values as CLI arguments. Keep them out of the prompt. For a stream, put `--stream` first.
+Inspect `nodeRepl.write(await finished)` and parse the JSON on stdout. For long runs, keep the promise across REPL calls and poll with a bounded wait. Keep the IDs out of the prompt. For a stream, put `--stream` first and [keep stdin open](#same-task-reuse).
 
 ```text
 node scripts/run-gemini.mjs --codex-turn <thread_id> <turn_id>
@@ -78,7 +90,7 @@ Every invocation passes a per-session `--settings` JSON object (never saved to `
 - `--input-format stream-json --output-format stream-json --print-timeout 0s --disable-slash-commands` so multiline UTF-8 prompts never hit shell quoting/length limits and slash commands never expand accidentally.
 - `notifications: false`, `disableSlashCommands: true`, `artifactReviewPolicy: "always-proceed"`, `allowNonWorkspaceAccess: false`, `enableTerminalSandbox: true`.
 - Hard-denies recursive delegation via `permissions.deny`: `command(codex)`, `command(agy)`, `command(regex:.*run-codex\.mjs.*)`, `command(regex:.*run-gemini\.mjs.*)`, plus `mcp(*)` unless `keepMcp: true`.
-- In **`analyze`** and **`review`** modes (and `resume` with `readOnly: true`): hard-denies `write_file(*)` and allows read-only `git` commands (`status`, `diff`, `log`, `show`, `rev-parse`, `branch` without arguments or with `--show-current`, `ls-files`, `grep`).
+- In **`analyze`** and **`review`** modes (and `resume` with `readOnly: true`): hard-denies `write_file(*)` and allows read-only `git` commands (`status`, `diff`, `log`, `show`, `rev-parse`, `branch` without arguments or with `--show-current`, `ls-files`, `grep`). The default prompt asks Gemini to run each Git command directly. The allow rules match `git status --short` but skip shell wrappers such as `cmd /c git status --short`.
 - In **`execute`** mode (and writable `resume`): passes `--mode accept-edits` and sets `toolPermission: "always-proceed"` so workspace edits and build/test commands run without headless soft-denial, while `permissions.deny` (`Deny > Ask > Allow`) remains enforced.
 - Note: `agy` headless runs always record a conversation ID (`sessionId`), and `agy` has no built-in `--worktree` flag. For parallel isolated edits, create a Git worktree in advance and pass it as `cwd`.
 
