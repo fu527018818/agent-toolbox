@@ -169,7 +169,25 @@ nodeRepl.write(await closed.finished)
 
 ## 验收守卫
 
-可选。将[示例配置](../../gemini-worker/guard.example.json)的命令组按事件合并到 `$CODEX_HOME/hooks.json`，保留其他钩子。按工具箱真实路径填写命令，并在 Codex 设置中检查信任及启用状态。`UserPromptSubmit` 登记回合，`Interrupt` 标记中断，`Stop` 只在协作写入缺少验收结论时纠偏一次。守卫分开记录两种模式的写入。只读委托不影响验收，委托写入无需独立审查或签收，同一工作区后续写入使旧验收失效。中断、容量耗尽或 `stop_hook_active` 时跳过纠偏。系统临时目录仅保留运行标识、状态和证据摘要。
+可选。在 Windows PowerShell 环境下，直接配置 `node ...` 可能找不到 `node`，或在 `PATHEXT` 缺少 `.EXE`（例如仅含 `.CPL`）时导致命令表面成功却未登记。按工具箱真实路径运行配置生成脚本获取可合并的 JSON：
+
+```powershell
+node D:/code/agent-toolbox/skills/gemini-worker/scripts/guard-config.mjs
+```
+
+该脚本复用[示例配置](../../gemini-worker/guard.example.json)的事件与超时（`Interrupt` 为 3 秒，其余为 5 秒），动态填入当前 Node 绝对路径和脚本真实路径，按 PowerShell 单引号规则转义路径，在 Hook 子进程内补齐 `PATHEXT` 的 `.EXE` 并透传真实非零退出码。脚本仅向标准输出打印 JSON，不修改用户配置、信任状态、守卫目录或全局环境。
+
+将输出中 `UserPromptSubmit`、`Interrupt`、`Stop` 对应的命令组按事件合并到 `$CODEX_HOME/hooks.json`，保留已有事件和其他钩子，不要整文件覆盖。新增或更新命令后，在 Codex 设置中重新信任并确认已启用。添加配置前已加载的旧会话可能仍缓存旧的钩子列表（例如 `hooks/list` 为空），修改并信任后需**新开会话**再复查。
+
+`UserPromptSubmit` 登记回合，`Interrupt` 标记中断，`Stop` 在无写入回合自动清理登记，只在协作写入缺少验收结论时纠偏一次。守卫分开记录两种模式的写入。只读委托不影响验收，委托写入无需独立审查或签收，同一工作区后续写入使旧验收失效。中断、容量耗尽或 `stop_hook_active` 时跳过纠偏。系统临时目录仅保留运行标识、状态和证据摘要。
+
+可在新会话的 Node REPL 中用当前请求元数据做只读登记检查：
+
+```js
+nodeRepl.write(workflow.guardStatus(nodeRepl.requestMeta))
+```
+
+该查询仅检查当前回合是否已登记（返回 `{"guardActive":true}` 或 `{"guardActive":false}`），不手动注册守卫、不读取信任数据库、不启动工作流。注意区分三件事：**回合登记**只说明本回合存在 `UserPromptSubmit` 创建的记录，不能证明 Hook 的**信任状态**，也不能证明 `Interrupt`、`Stop` 等所有钩子均已受信任并会**自动触发**；信任与启用需在 Codex 设置中单独确认，自动触发需在新开会话中由宿主按事件执行。
 
 仅协作模式下，桌面端独立核对最新写入后，在 REPL 中用实际差异和复验结果填写 `diff`、`checks`。使用最后一次写入所属回合的真实元数据及最新结果中的会话 ID。下面示例在该回合内执行。只有 SDK 已审查通过且写入进程已退出才允许签收，后续写入使旧验收失效。
 

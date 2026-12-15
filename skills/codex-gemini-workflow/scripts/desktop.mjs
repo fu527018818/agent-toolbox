@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { turnGuard } from '../../gemini-worker/scripts/guard.mjs';
 import { important, terminalStatuses, terminalType } from './events.mjs';
 export { snapshot } from './workspace.mjs';
 
@@ -13,6 +14,12 @@ function desktopTurn(requestMeta) {
   const { thread_id, turn_id } = requestMeta?.['x-codex-turn-metadata'] ?? {};
   if (!thread_id || !turn_id) throw new Error('Current desktop turn metadata required.');
   return { threadId: thread_id, turnId: turn_id };
+}
+
+// Read-only turn registration check. Never creates state, reads trust databases or starts a workflow.
+export function guardStatus(requestMeta) {
+  const { threadId, turnId } = desktopTurn(requestMeta);
+  return { guardActive: turnGuard(threadId, turnId).enabled() };
 }
 
 // The optional Stop hook records only the desktop's explicit attestation.
