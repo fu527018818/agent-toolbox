@@ -14,7 +14,7 @@ export function interruptMarker(threadId, turnId) {
   return path.join(os.homedir(), '.cache', 'claude-consult', 'chats', hash, 'cancelled-turns', turnId + '.json');
 }
 
-// Some Windows installations cannot start the hook's outer PowerShell.
+// The hook can be missing or untrusted on a new installation.
 // Persisted Codex threads also record their final turn status. This optional
 // index is version-specific; absence, contention or an unknown schema is never
 // evidence that the user cancelled. Do not open the transcript.

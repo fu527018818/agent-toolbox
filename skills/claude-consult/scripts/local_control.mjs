@@ -1,6 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+
+export const store = path.join(homedir(), '.cache', 'claude-consult', 'chats');
+export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function location(chatId) {
+  if (!uuid.test(chatId || '')) throw new Error('Pass the actual Codex threadId; do not invent a chat identifier.');
+  return path.join(store, createHash('sha256').update(chatId.toLowerCase()).digest('hex'));
+}
 
 export async function exists(file) {
   try { await fs.access(file); return true; }

@@ -209,7 +209,9 @@ Normal calls must include the current Codex `turnId`, read from
 Do not reuse a prior turn ID or invent one. Multiple reasoning rounds in one Codex
 turn share that turn ID but receive independent run IDs.
 
-The installed `Interrupt` and `SessionEnd` hooks run `scripts/interrupt.ps1`.
+The [example hooks](../hooks.example.json) run `scripts/interrupt.mjs` with Node.
+If Windows blocks the older `interrupt.ps1` command, replace both existing
+commands with the Node example using the installed path and confirm trust again.
 They only write a local, turn-scoped cancellation marker; they read no transcripts
 and perform no network request. Both use a three-second limit. Codex must trust
 the exact definitions in the user `hooks.json` before it will invoke them.
@@ -248,7 +250,7 @@ snapshot and Japanese/Chinese language rules remain in force.
 Validation helpers:
 - `server/tests/remote_stop_test.mjs` covers cancellation, EOF, lease expiry,
   helper death, descendant cleanup, lock release, and run isolation; no model call.
-- `tests/local_stop_test.mjs`: directly invokes the short PowerShell hook on
+- `tests/local_stop_test.mjs`: directly invokes the Node hook on
   isolated fixtures; verifies correct turn matching, recovery, and stale-result rejection.
 - `tests/live_stop_test.mjs`: opt-in real Claude calls to verify cancellation
   through the production SSH path and continuation with the same session.

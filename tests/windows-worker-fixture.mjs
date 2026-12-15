@@ -24,7 +24,9 @@ export async function until(condition) {
 
 export function workerFixture(t, cli) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-turn-'));
-  const env = { ...process.env, TMP: root, TEMP: root, TMPDIR: root, CODEX_HOME: root };
+  // Both directions must bind their jobs even when Windows blocks .ps1 files.
+  const env = { ...process.env, TMP: root, TEMP: root, TMPDIR: root, CODEX_HOME: root,
+    PSExecutionPolicyPreference: 'Restricted' };
   const children = [];
   t.after(async () => {
     for (const w of children) if (w.child.exitCode === null && !w.child.signalCode) w.child.kill();

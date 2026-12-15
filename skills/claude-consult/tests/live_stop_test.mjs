@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {consultChat,resumeChat,stopChat} from '../scripts/chats.mjs';
 import {chatAction,close,forgetProject} from '../scripts/consult.mjs';
@@ -34,9 +35,8 @@ try {
   }
   assert.equal(control?.turnId,turnId);
   const interruptedAt=Date.now();
-  const hookPath=new URL('../scripts/interrupt.ps1',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1');
-  const hook=spawnSync('C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
-    ['-NoProfile','-NonInteractive','-File',hookPath],
+  const hookPath=fileURLToPath(new URL('../scripts/interrupt.mjs',import.meta.url));
+  const hook=spawnSync(process.execPath,[hookPath],
     {windowsHide:true,encoding:'utf8',timeout:3000,input:JSON.stringify({hook_event_name:'Interrupt',session_id:chatId,turn_id:turnId})});
   assert.equal(hook.status,0,hook.stderr);
   second=await call;

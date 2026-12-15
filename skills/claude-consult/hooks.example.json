@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -File D:\\codex\\home\\skills\\claude-consult\\scripts\\interrupt.ps1",
+            "command": "node \"D:\\codex\\home\\skills\\claude-consult\\scripts\\interrupt.mjs\"",
             "timeout": 3
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -File D:\\codex\\home\\skills\\claude-consult\\scripts\\interrupt.ps1",
+            "command": "node \"D:\\codex\\home\\skills\\claude-consult\\scripts\\interrupt.mjs\"",
             "timeout": 3
           }
         ]

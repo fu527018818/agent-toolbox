@@ -1,16 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { homedir } from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { consult, chatAction, loadConnection } from './consult.mjs';
-import { beginRun, finishRun, cancelled, writeRecord } from './local_control.mjs';
+import { beginRun, finishRun, cancelled, writeRecord, location, store, uuid } from './local_control.mjs';
 
-const store = path.join(homedir(), '.cache', 'claude-consult', 'chats');
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function location(chatId) {
-  if (!uuid.test(chatId || '')) throw new Error('Pass the actual Codex threadId; do not invent a chat identifier.');
-  return path.join(store, createHash('sha256').update(chatId.toLowerCase()).digest('hex'));
-}
 async function read(file) {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); }
   catch (e) { if (e.code === 'ENOENT') return null; throw e; }

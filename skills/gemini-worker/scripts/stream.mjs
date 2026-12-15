@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnAgy } from './spawn-agy.mjs';
 import { createInterface } from 'node:readline';
 import { createTranscript, summarize } from '../../../shared/worker/result.mjs';
 import { killProcessTree } from '../../../shared/worker/runtime.mjs';
@@ -29,7 +29,7 @@ function parseRequest(line, sessionId, readOnly) {
 
 export function runStream({
   input = process.stdin, output = process.stdout, diagnostics = process.stderr,
-  spawnFn = spawn, idleMs = 120000, env = process.env, checkTurn
+  spawnFn = spawnAgy, idleMs = 120000, env = process.env, checkTurn
 } = {}) {
   const client = createInterface({ input, terminal: false, crlfDelay: Infinity });
   let child, release, options, invocation, sessionId, turn, idle, progress, grace;

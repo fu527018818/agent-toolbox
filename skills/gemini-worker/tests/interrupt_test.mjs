@@ -9,7 +9,37 @@ import { fileURLToPath } from 'node:url';
 import { interruptMarker } from '../scripts/codex-turn.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/run-gemini.mjs', import.meta.url));
-const hook = fileURLToPath(new URL('../../claude-consult/scripts/interrupt.ps1', import.meta.url));
+const hook = fileURLToPath(new URL('../../claude-consult/scripts/interrupt.mjs', import.meta.url));
+
+function notifyHook(event, thread, turn) {
+  const run = spawnSync(process.execPath, [hook], {
+    input: JSON.stringify({ hook_event_name: event, session_id: thread, turn_id: turn }),
+    windowsHide: true, encoding: 'utf8', timeout: 3000
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), '');
+}
+
+test('the shared Node hook skips unknown chats and uses only the active run on SessionEnd', t => {
+  const thread = randomUUID(), active = randomUUID(), other = randomUUID();
+  const marker = interruptMarker(thread, active);
+  const chat = path.dirname(path.dirname(marker));
+  const record = path.join(chat, 'active-run.json');
+  assert.equal(fs.existsSync(chat), false);
+  notifyHook('Interrupt', thread, other);
+  assert.equal(fs.existsSync(chat), false);
+  fs.mkdirSync(chat, { recursive: true });
+  t.after(() => {
+    for (const file of [record, marker, interruptMarker(thread, other)]) fs.rmSync(file, { force: true });
+    if (fs.existsSync(path.dirname(marker))) fs.rmdirSync(path.dirname(marker));
+    fs.rmdirSync(chat);
+  });
+  notifyHook('SessionEnd', thread, other);
+  fs.writeFileSync(record, JSON.stringify({ turnId: active }));
+  notifyHook('SessionEnd', thread, other);
+  assert.equal(fs.existsSync(interruptMarker(thread, other)), false);
+  assert.equal(JSON.parse(fs.readFileSync(marker, 'utf8')).turnId, active);
+});
 
 test('cancellation identity includes both the Codex thread and turn', () => {
   const thread = randomUUID(), turn = randomUUID();
@@ -45,12 +75,7 @@ test('Windows turn cancellation covers both CLI modes and keeps other work alive
   }
 
   function interrupt(id) {
-    const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const run = spawnSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', hook],
-      { input: JSON.stringify({ hook_event_name: 'Interrupt', session_id: thread, turn_id: id }),
-        windowsHide: true, encoding: 'utf8', timeout: 3000 });
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(run.stdout.trim(), '');
+    notifyHook('Interrupt', thread, id);
   }
 
   const single = start(turn), stream = start(other, true);

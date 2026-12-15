@@ -36,7 +36,7 @@ The Windows CLI requires this binding when `CODEX_THREAD_ID` is present. A new C
 
 - Use the existing [Interrupt hook](../../claude-consult/hooks.example.json) with its installed absolute path and trust it in Codex Settings → Hooks. Preserve any other hooks. Each worker checks the matching cancellation marker at launch, every 200 ms while running, and before accepting a result. It never writes Claude session bindings. The marker remains valid for other workers in the same turn.
 - For persisted threads, Node with built-in `node:sqlite` can also check the exact turn's status in Codex's local `thread_history_1.sqlite` index read-only. Only `interrupted` cancels. This fallback depends on the local Codex schema. It reads no transcript. Ephemeral threads require a working hook. An unavailable hook and missing index leave no cancellation signal.
-- The Windows PowerShell helper binds the wrapper to a private kill-on-close Job Object before starting AGY. Binding failure prevents launch. A cancellation exits the wrapper with code 1 and `abortedReason: "user_interrupt"`. Closing the last job handle also stops descendants if the wrapper dies. No background service is installed. An abrupt process kill can leave a slot for the next invocation to reclaim.
+- Windows PowerShell loads the bundled C# helper with `Add-Type` and binds the wrapper to a private kill-on-close Job Object before starting AGY. This works with `Restricted` execution policy without running a `.ps1` file or changing the policy. Binding failure prevents launch. A cancellation exits the wrapper with code 1 and `abortedReason: "user_interrupt"`. Closing the last job handle also stops descendants if the wrapper dies. No background service is installed. An abrupt process kill can leave a slot for the next invocation to reclaim.
 - Do not retry an interrupted turn. Confirm exit before reporting that work stopped. Already written files remain on disk and requests already sent may incur usage.
 
 ## Request fields
@@ -82,6 +82,12 @@ Read the complete JSON response line. Inspect the work and continue **only** on 
 - Each turn reports `durationMs`, `firstEventMs` (first AGY event, not first token) and `toolCalls`. A live turn has no process exit code; check the process exit separately. With `progress:true`, stderr reports activity every 60 seconds during work.
 - Any non-completed outcome or invalid request ends reuse. Keep both client pipes open until the last reply. Losing either pipe during a turn cancels the worker. If AGY's output closes, the wrapper drains the final reply if present and stops accepting requests. A turn without a final result cannot succeed.
 - An interruption may leave partial edits. Confirm shutdown and inspect changes before deciding whether to issue a new single-shot request. No automatic retries. Do not resume the same conversation concurrently elsewhere.
+
+## Windows PowerShell compatibility
+
+Before starting AGY on Windows, the wrapper checks `pwsh.exe` on PATH with a hidden, non-interactive `exit 0` and a three-second timeout per probe. Only an explicit CET startup failure triggers a fallback. The wrapper omits the failing directory from AGY's PATH if another PowerShell installation starts successfully. Other tools in that directory also become unavailable to AGY. With no working fallback, the original environment is preserved.
+
+If Codex omits `PATHEXT`, the Windows PowerShell fallback sets it to `.COM;.EXE;.BAT;.CMD` so commands such as `git` and `npm` resolve. The parent environment and system settings stay unchanged. Dry runs skip detection. A stream checks once at startup and reuses the same child environment for subsequent turns.
 
 ## Isolation defaults
 

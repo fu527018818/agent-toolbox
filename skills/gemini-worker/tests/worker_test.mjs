@@ -4,12 +4,72 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { windowsAgyEnv } from '../scripts/spawn-agy.mjs';
 import {
   WORKER_PREAMBLE,
   buildGeminiInvocation,
   parseStreamJsonOutput,
   runGemini
 } from '../scripts/run-gemini.mjs';
+
+const cetFailure = { status: 2148734214, stderr: "Fatal error. Your Windows doesn't fully support CET." };
+const systemShell = 'D:\\Windows\\System32\\WindowsPowerShell\\v1.0';
+
+test('AGY probes absolute PATH entries silently and removes only CET failures from its own environment', () => {
+  const env = Object.freeze({
+    Path: 'C:\\Git;"C:\\Runtime Tools";C:/RUNTIME TOOLS/;;' + systemShell,
+    SystemRoot: 'D:\\Windows', PathExt: '.EXE;.CMD', KEEP: 'yes'
+  });
+  const calls = [];
+  const next = windowsAgyEnv(env, file => file.toLowerCase().includes('runtime tools'), (file, args, options) => {
+    calls.push(file);
+    assert.equal(options.windowsHide, true);
+    assert.equal(options.timeout, 3000);
+    assert.deepEqual(args, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit 0']);
+    if (file.endsWith('pwsh.exe')) return cetFailure;
+    assert.equal(options.env.Path, 'C:\\Git;;' + systemShell);
+    return { status: 0 };
+  });
+  assert.deepEqual(calls, ['C:\\Runtime Tools\\pwsh.exe', systemShell + '\\powershell.exe']);
+  assert.deepEqual(next, { ...env, Path: 'C:\\Git;;' + systemShell });
+});
+
+test('Windows PowerShell can resolve bare executable names when the parent omits PATHEXT', () => {
+  const env = { PATH: 'C:\\PS;' + systemShell, SYSTEMROOT: 'D:\\Windows' };
+  const next = windowsAgyEnv(env, file => file === 'C:\\PS\\pwsh.exe', file =>
+    file.endsWith('pwsh.exe') ? cetFailure : { status: 0 });
+  assert.equal(next.PATHEXT, '.COM;.EXE;.BAT;.CMD');
+  assert.equal(env.PATHEXT, undefined);
+});
+
+test('AGY preserves missing or healthy pwsh, unrelated failures, timeouts and failed fallback', () => {
+  const env = { PATH: '.;C:\\PS;' + systemShell, SYSTEMROOT: 'D:\\Windows' };
+  const unexpected = () => assert.fail('unexpected probe');
+  assert.equal(windowsAgyEnv(env, () => false, unexpected), env);
+  assert.deepEqual(windowsAgyEnv({}, unexpected, unexpected), {});
+  for (const result of [
+    { status: 0 }, { status: 1, stderr: 'other error' }, { status: null, error: new Error('timeout') }
+  ]) {
+    const next = windowsAgyEnv(env, () => true, file => {
+      assert.equal(file, 'C:\\PS\\pwsh.exe');
+      return result;
+    });
+    assert.equal(next, env);
+  }
+  assert.equal(windowsAgyEnv(env, file => file === 'C:\\PS\\pwsh.exe',
+    file => file.endsWith('pwsh.exe') ? cetFailure : { status: 1 }), env);
+});
+
+test('AGY keeps the next working pwsh and all later PATH entries', () => {
+  const env = { PATH: 'C:\\broken;C:\\healthy;C:\\other' };
+  const calls = [];
+  const result = windowsAgyEnv(env, () => true, file => {
+    calls.push(file);
+    return calls.length === 1 ? cetFailure : { status: 0 };
+  });
+  assert.deepEqual(calls, ['C:\\broken\\pwsh.exe', 'C:\\healthy\\pwsh.exe']);
+  assert.equal(result.PATH, 'C:\\healthy;C:\\other');
+});
 
 test('buildGeminiInvocation builds isolated stream-json invocations across all four modes', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'gemini-worker-inv-'));

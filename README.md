@@ -87,14 +87,14 @@ node install.mjs codex cursor
 
 ### Windows 停止联动
 
-两个 Worker 共用 `shared/worker/` 下的 Windows Job Object。每次调用单独管理一组进程，Worker 退出时系统会回收它启动的 CLI 和子进程。已写入的文件会保留。
+两个 Worker 共用 `shared/worker/` 下的 Windows Job Object。每次调用单独管理一组进程，Worker 退出时系统会回收它启动的 CLI 和子进程。已写入的文件会保留。绑定时由 Windows PowerShell 的 `Add-Type` 加载随仓库提供的 C# 源码，无需运行 `.ps1` 文件或更改执行策略。若设备策略禁止 `Add-Type`，绑定失败时 Worker 会停止启动。
 
 - **AGY 调用 Codex** 时，直接在 AGY 的命令工具中启动 Worker。运行 `node install.mjs antigravity` 会将独立的 `Stop` 钩子合并到 `~/.gemini/config/hooks.json`，保留其他钩子。AGY 可以直接结束命令，也可以通过 `USER_CANCELED` 通知当前会话的 Worker。会话隔离和限制见 [Codex Worker 停止说明](skills/codex-worker/references/usage.md#stop-and-cancellation)。
-- **Codex 调用 Gemini** 时须传入当前会话和回合 ID。Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.ps1`。同一回合的已绑定 Worker 收到中断信号后会退出。配置要求、备用信号和限制见 [Gemini Worker 停止说明](skills/gemini-worker/references/usage.md#stop-and-cancellation)。
+- **Codex 调用 Gemini** 时须传入当前会话和回合 ID。Gemini Worker 与 Claude Consult 共用 `claude-consult/scripts/interrupt.mjs`。同一回合的已绑定 Worker 收到中断信号后会退出。配置要求、备用信号和限制见 [Gemini Worker 停止说明](skills/gemini-worker/references/usage.md#stop-and-cancellation)。
 
 配置 Codex 端的共用停止钩子时，请按以下步骤操作。
 
-1. 将 `hooks.example.json` 的 `Interrupt` 和 `SessionEnd` 合并到实际 Codex 配置目录的 `hooks.json`，保留其他钩子。新机器需替换示例中的 PowerShell 和脚本绝对路径。
+1. 将 [hooks.example.json](skills/claude-consult/hooks.example.json) 的 `Interrupt` 和 `SessionEnd` 合并到实际 Codex 配置目录的 `hooks.json`，保留其他钩子。按本机安装位置填写脚本绝对路径。旧版 `interrupt.ps1` 仍保留，若执行策略禁止运行脚本文件，请用示例中的 Node 命令替换这两项旧命令，避免重复注册。
 2. 在 Codex「设置 → Hooks」中信任这两项，并确认已启用。信任状态由本机管理，不随仓库迁移；变更定义后需重新检查。
 
 停止会取消当前远端运行，保留会话供继续使用。接口和恢复流程见 [停止与恢复说明](skills/claude-consult/references/usage.md#stop-interruption-and-recovery)。

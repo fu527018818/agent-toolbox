@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {beginRun,cancelled,writeRecord} from '../scripts/local_control.mjs';
 import {consultChat,resumeChat,stopChat,ensureCurrent} from '../scripts/chats.mjs';
@@ -12,14 +13,13 @@ const root=await fs.mkdtemp(path.join(os.tmpdir(),'claude-stop-local-'));
 const chatId=randomUUID(),turnId=randomUUID(),otherTurn=randomUUID(),key=randomUUID(),sessionId=randomUUID();
 const store=path.resolve(os.homedir(),'.cache/claude-consult/chats');
 const dir=path.resolve(store,createHash('sha256').update(chatId).digest('hex'));
-const hook=new URL('../scripts/interrupt.ps1',import.meta.url);
+const hook=fileURLToPath(new URL('../scripts/interrupt.mjs',import.meta.url));
 const configFile=process.argv[2];
 const connection=await loadConnection(configFile);
 const checks={};
 function trigger(event,turn) {
   const start=Date.now();
-  const result=spawnSync('C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
-    ['-NoLogo','-NoProfile','-NonInteractive','-File',hook.pathname.replace(/^\/([A-Za-z]:)/,'$1')],
+  const result=spawnSync(process.execPath,[hook],
     {windowsHide:true,encoding:'utf8',timeout:3000,
      input:JSON.stringify({session_id:chatId,turn_id:turn,hook_event_name:event})});
   assert.equal(result.status,0,result.stderr);
