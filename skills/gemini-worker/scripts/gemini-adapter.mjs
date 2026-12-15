@@ -13,12 +13,12 @@ const RECURSION_DENY_RULES = [
   'command(regex:.*run-gemini\\.mjs.*)'
 ];
 
-const READ_ONLY_GIT_ALLOW_RULES = [
-  'command(regex:^git\\s+(status|diff|log|show|rev-parse|ls-files|grep)(\\s.*)?$)',
-  'command(regex:^git\\s+branch(\\s+--show-current)?$)'
+// Permit direct Git commands across subcommands. The prompt sets the read-only scope.
+const GIT_ALLOW_RULE = 'command(regex:^git([ \\t]+[^\\r\\n;&|<>$`]+)?$)';
+const READ_ONLY_RULES = [
+  '- This task is read-only. Do not modify files or run commands that change local or remote state. Use Git only for inspection. Never change the worktree, index, refs, configuration or remotes.',
+  '- Run each Git command directly in its own tool call. Start with `git` (e.g. `git status --short`). Do not wrap commands in `cmd /c` or another shell.'
 ];
-
-const READ_ONLY_GIT_GUIDANCE = '- Run each Git command directly in its own tool call. Start with `git` (e.g. `git status --short`). Do not wrap commands in `cmd /c` or another shell.';
 
 function normalizeStringList(value) {
   if (!Array.isArray(value)) return [];
@@ -63,7 +63,7 @@ export function buildSessionSettings({
 }) {
   const allow = [];
   if (readOnly) {
-    allow.push(...READ_ONLY_GIT_ALLOW_RULES);
+    allow.push(GIT_ALLOW_RULE);
   }
   allow.push(...normalizeStringList(allowCommands));
 
@@ -107,7 +107,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     ? buildReviewPrompt(review, String(options.prompt ?? '').trim())
     : options.prompt;
   const userPrompt = buildPrompt(body, {
-    rawPrompt, keepSkills, extraRules: readOnly ? [READ_ONLY_GIT_GUIDANCE] : []
+    rawPrompt, keepSkills, extraRules: readOnly ? READ_ONLY_RULES : []
   });
 
   const settings = buildSessionSettings({

@@ -209,6 +209,27 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
   }
 });
 
+test('read-only modes allow direct Git commands and instruct Gemini to use them only for inspection', () => {
+  for (const mode of ['analyze', 'review', 'resume']) {
+    const { args, stdinPrompt } = buildGeminiInvocation({
+      mode, prompt: 'Find the common ancestor.',
+      ...(mode === 'resume' && { sessionId: 'test-session', readOnly: true })
+    });
+    assert.match(stdinPrompt, /This task is read-only.*Use Git only for inspection/, mode);
+    assert.match(stdinPrompt, /Run each Git command directly/, mode);
+    const { permissions } = JSON.parse(args[args.indexOf('--settings') + 1]);
+    assert.ok(permissions.deny.includes('write_file(*)'), mode);
+    const [rule] = permissions.allow;
+    const git = new RegExp(rule.slice('command(regex:'.length, -1));
+    for (const command of ['git merge-base main HEAD', 'git --no-pager log', 'git blame file', 'git merge main']) {
+      assert.match(command, git, mode);
+    }
+    for (const command of ['gitk', 'cmd /c git status', 'git status && echo done', 'git status > out']) {
+      assert.doesNotMatch(command, git, mode);
+    }
+  }
+});
+
 test('execute and resume follow AGY unless a supported effort is explicitly requested', async () => {
   for (const mode of ['execute', 'resume']) {
     const request = { mode, sessionId: 'test-session', prompt: 'Check.', dryRun: true };
