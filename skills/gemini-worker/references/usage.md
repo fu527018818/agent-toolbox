@@ -85,9 +85,9 @@ Read the complete JSON response line. Inspect the work and continue **only** on 
 
 ## Windows PowerShell compatibility
 
-Before starting AGY on Windows, the wrapper checks `pwsh.exe` on PATH with a hidden, non-interactive `exit 0` and a three-second timeout per probe. Only an explicit CET startup failure triggers a fallback. The wrapper omits the failing directory from AGY's PATH if another PowerShell installation starts successfully. Other tools in that directory also become unavailable to AGY. With no working fallback, the original environment is preserved.
+Before starting AGY on Windows, the wrapper checks `pwsh.exe` on PATH with a hidden, non-interactive `exit 0` and a three-second timeout per probe. Only an explicit CET startup failure triggers a fallback. The wrapper omits the failing directory from AGY's PATH if another PowerShell installation starts successfully. Other tools in that directory also become unavailable to AGY. With no working fallback, the original PATH is preserved.
 
-If Codex omits `PATHEXT`, the Windows PowerShell fallback sets it to `.COM;.EXE;.BAT;.CMD` so commands such as `git` and `npm` resolve. The parent environment and system settings stay unchanged. Dry runs skip detection. A stream checks once at startup and reuses the same child environment for subsequent turns.
+If Codex omits `PATHEXT`, the wrapper sets it to `.COM;.EXE;.BAT;.CMD` in the Windows child environment before shell detection. This lets AGY resolve bare commands such as `git` even when no fallback is needed. Existing values, the parent environment and system settings stay unchanged. Dry runs skip detection. A stream checks once at startup and reuses the same child environment for subsequent turns.
 
 ## Isolation defaults
 
