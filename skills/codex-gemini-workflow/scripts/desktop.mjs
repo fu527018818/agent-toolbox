@@ -1,11 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { platform } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { important, terminalStatuses, terminalType } from './events.mjs';
+import { evictMatchingIdle, launchReusable, resolveNodeExecPath, validateReuseOptions } from './reuse-desktop.mjs';
 export { snapshot } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
+const CANCEL_GRACE_MS = 3000;
 
 // Only the desktop caller has live request metadata. Never cache it in a task.
 function desktopTurn(requestMeta) {
@@ -27,15 +30,31 @@ export function recordDecision(requestMeta, { sessionId, diff, checks, reason })
   return decision;
 }
 
-export function launch(requestMeta, task) {
-  const { threadId, turnId } = desktopTurn(requestMeta);
+function launchOneShot({ threadId, turnId }, task, env) {
   const input = JSON.stringify(task);
-  const child = spawn('node', [cli, '--desktop', '--codex-turn', threadId, turnId], {
-    cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc']
+  const nodeBin = platform() === 'win32' ? resolveNodeExecPath(env) : 'node';
+  const child = spawn(nodeBin, [cli, '--desktop', '--codex-turn', threadId, turnId], {
+    cwd: task.cwd,
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    ...(env ? { env } : {})
   });
   const run = observe(child);
   child.stdin.end(input, 'utf8');
-  return run;
+  return { ...run, close() { return Promise.resolve(); } };
+}
+
+export function launch(requestMeta, task, options) {
+  const { reuse, idleTimeoutMs } = validateReuseOptions(options);
+  const turn = desktopTurn(requestMeta);
+  if (reuse) {
+    return launchReusable({
+      cli, ...turn, task, idleTimeoutMs,
+      fallback: env => launchOneShot(turn, task, env)
+    });
+  }
+  evictMatchingIdle(task);
+  return launchOneShot(turn, task);
 }
 
 // Internal transport observer. No ability to start a model or dispatch work.
@@ -44,7 +63,7 @@ export function observe(child) {
   const activity = {};
   const { promise: finished, resolve, reject } = Promise.withResolvers();
   finished.catch(() => {}); // A caller may await the terminal event first.
-  let pending, last, failure, exitTimer;
+  let pending, last, failure, exitTimer, cancelTimer;
   let closed = false, cancelling = false, stdout = '';
 
   function deliver(event) {
@@ -90,7 +109,9 @@ export function observe(child) {
   function onError(error) {
     if (closed || failure) return;
     failure = error;
-    if (child.pid && child.exitCode === null) child.kill();
+    if (child.pid && child.exitCode === null && !child.signalCode) {
+      try { child.kill(); } catch { /* ignore */ }
+    }
     drain();
   }
   // Normal exit drains stdout and stderr before close. Bound the wait for a
@@ -109,6 +130,9 @@ export function observe(child) {
     if (closed) return;
     closed = true;
     clearTimeout(exitTimer);
+    clearTimeout(cancelTimer);
+    exitTimer = undefined;
+    cancelTimer = undefined;
     lines.off('line', onLine);
     lines.close();
     child.stdout.off('data', onData);
@@ -157,8 +181,32 @@ export function observe(child) {
       if (closed || cancelling) return;
       cancelling = true;
       queue.length = 0;
-      if (child.connected) child.send('cancel', error => { if (error && !closed) child.kill(); });
-      else child.kill();
+      let forced = false;
+      const forceStop = error => {
+        if (forced || closed) return;
+        forced = true;
+        clearTimeout(cancelTimer);
+        cancelTimer = undefined;
+        if (error) failure ??= error;
+        if (child.pid && child.exitCode === null && !child.signalCode) {
+          try { child.kill(); } catch { /* ignore */ }
+        }
+        drain();
+      };
+      if (child.connected) {
+        try {
+          child.send('cancel', error => {
+            if (error && !closed) forceStop(error);
+          });
+          cancelTimer = setTimeout(() => {
+            forceStop(new Error('Workflow cancel timed out. Inspect partial edits.'));
+          }, CANCEL_GRACE_MS);
+        } catch (error) {
+          forceStop(error);
+        }
+      } else {
+        forceStop();
+      }
     }
   };
 }

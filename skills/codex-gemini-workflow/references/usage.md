@@ -104,6 +104,27 @@ nodeRepl.write(await followup.waitForEvent())
 
 `userReply` 取用户实际回复。顶层 `action: "resume"` 继承凭据中的原始 `taskAction` 和模式，底层沿用原 Gemini 会话。不能只传会话 ID。撤销时将 `message` 替换成 `action: "cancel"`。不得将协作的 `resume.action` 决策或验收指令用于委托。
 
+#### 同回合只读追问复用（可选）
+
+仅在 Windows 的同一个存活 Node REPL、同一 `thread_id` 与 `turn_id`、同一工作区和同一 `delegate/analyze` 任务内，可显式传入 `{ reuse: true }` 复用当前受管只读 AGY 进程，减少连续追问的冷启动开销。不传选项、`delegate/review`、全部写入、跨任务或过期凭据仍走原单次启动。
+
+```js
+const run = workflow.launch(nodeRepl.requestMeta, task, { reuse: true })
+const { result } = await run.finished
+const followup = workflow.launch(nodeRepl.requestMeta, {
+  ...task, action: "resume", resume: { ...result.continuation, message: userReply }
+}, { reuse: true })
+const { result: next } = await followup.finished
+await followup.close() // 追问结束可提前释放空闲进程；旧句柄 close() 不会影响后续活动请求
+```
+
+- 进程内最多缓存一条空闲链，空闲 120 秒自动退出并释放并发槽位（不会中断进行中的请求）。仅当结果 `status === "completed"` 且携带最新 `continuation` 时保留复用。
+- 仅在复用链已明确不可用（如空闲超时或空闲 AGY 自退出）、且尚未消费一次性凭据、尚未提交给 AGY 时，追问才允许回退一次单次冷启动，最多发送一次；若已发送、状态不明、已取消或校验失败（如工作区漂移、凭据失效），严禁重放或回退。
+- 以 `result.processReused`（及 `result.worker.processReused`）判断真实复用状态：首轮新建进程为 `false`，热复用追问为 `true`；回退单次启动时不带该标记。
+- 复用链中的 `usage` 与 `numTurns` 标注为 `session_cumulative`（会话累计口径），不得将各轮数值直接相加。
+- `close()` 会等待当前进行中的追问实际完成及旧链退出（即使先调用 `close()`、随后收到 `idle_closed` 并切换冷启动，也不会在冷请求完成前提前返回）；空闲时调用会立即关闭并释放槽位，旧句柄的 `close()` 不会影响后续活动请求。
+- 显式 `cancel()` 具有有界收尾：若子进程保持 IPC 连接却不响应取消，宽限期后会终止直接持有的存活子进程并结束等待，不给正常长任务增加运行上限。取消、中断、断连、容量告警、工作区漂移、权限拒绝或发送后失败会立即终止并清理进程，绝不自动重发；需先核实状态再由用户决定是否重新发起。
+
 ### 协作状态和通用停止条件
 
 | 状态 | 桌面端动作 |

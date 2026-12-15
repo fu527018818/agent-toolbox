@@ -99,6 +99,8 @@ export function createNodes(runtime) {
         if (update.workerResult) {
           const result = update.workerResult.result;
           Object.assign(data, counters(result), { usage: tokens(result.usage) });
+          if (typeof result.processReused === 'boolean') data.processReused = result.processReused;
+          if (result.usageScope) data.usageScope = result.usageScope;
           if (['completed', 'failed', 'incomplete', 'model_at_capacity', 'needs_review'].includes(result.outcome)) {
             data.outcome = result.outcome;
           }
@@ -148,7 +150,13 @@ export function createNodes(runtime) {
       const response = await worker(request, { threadId, turnId, signal, activity });
       poll();
       const workerResult = validate(response, workerSchema, 'worker');
-      usage.gemini.push({ round, usage: workerResult.result.usage ?? null });
+      const geminiUsage = { round, usage: workerResult.result.usage ?? null };
+      if (workerResult.result.usageScope) geminiUsage.scope = workerResult.result.usageScope;
+      if (workerResult.result.numTurns != null && workerResult.result.numTurnsScope) {
+        geminiUsage.numTurns = workerResult.result.numTurns;
+        geminiUsage.numTurnsScope = workerResult.result.numTurnsScope;
+      }
+      usage.gemini.push(geminiUsage);
       return { ...reset, workerResult };
     }),
 

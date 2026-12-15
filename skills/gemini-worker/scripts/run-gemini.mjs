@@ -2,6 +2,7 @@ import { main, isMainEntry } from '../../../shared/worker/cli.mjs';
 import { runWorker } from '../../../shared/worker/runtime.mjs';
 import { geminiAdapter } from './gemini-adapter.mjs';
 import { bindCodexTurn } from './codex-turn.mjs';
+import { runReadOnlyStream } from './readonly-stream.mjs';
 import { spawnAgy } from './spawn-agy.mjs';
 
 export * from '../../../shared/worker/prompt.mjs';
@@ -20,6 +21,18 @@ if (isMainEntry(import.meta.url)) {
     console.log(JSON.stringify({ ok: false, outcome: 'failed',
       error: 'Internal Worker only. Use @gemini in Codex App. SDK children cannot delegate.' }));
     process.exitCode = 1;
+  } else if (process.argv[5] === '--reuse-readonly') {
+    if (process.argv.length !== 6 || !process.connected || process.platform !== 'win32') {
+      console.log(JSON.stringify({ ok: false, outcome: 'failed',
+        error: 'Reusable read-only worker requires a managed Windows IPC session.' }));
+      process.exitCode = 1;
+    } else {
+      const code = await runReadOnlyStream({
+        env: { ...process.env, CODEX_GEMINI_CHILD: 'agy' },
+        bindTurn: onInterrupt => bindCodexTurn(process.argv.slice(2, 5), onInterrupt)
+      });
+      if (code !== 0) process.exitCode = code;
+    }
   } else {
     await main(options => {
       const { workflowMode = 'collaborate', taskAction = 'execute', mode, readOnly } = options;

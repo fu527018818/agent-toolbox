@@ -46,8 +46,18 @@ export function resultOf(state) {
   }
   if (workerResult) {
     const { code, result } = workerResult;
-    const { exitCode, outcome, abortedReason, error, errors = [], deniedActions = [], stderr } = result;
+    const { exitCode, outcome, abortedReason, error, errors = [], deniedActions = [], stderr,
+      processReused, usageScope, numTurns, numTurnsScope } = result;
     output.worker = { code, exitCode, outcome, abortedReason, error, errors, deniedActions };
+    if (typeof processReused === 'boolean') {
+      output.processReused = processReused;
+      output.worker.processReused = processReused;
+    }
+    if (usageScope) output.worker.usageScope = usageScope;
+    if (numTurns != null && numTurnsScope) {
+      output.worker.numTurns = numTurns;
+      output.worker.numTurnsScope = numTurnsScope;
+    }
     if (stderr && !['ready_for_acceptance', 'completed'].includes(status)) output.worker.stderr = stderr;
   }
   if (status === 'cancelled') output.abortedReason = 'user_interrupt';

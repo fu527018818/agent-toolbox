@@ -63,13 +63,17 @@ export function workerRequest(task, plan, feedback, sessionId, extraPaths = [], 
   };
 }
 
-// Always wait for close, including on abort and broken stdin. The bound Worker
-// owns its descendants, so killing this one process closes its private job.
-export function runGemini(request, { threadId, turnId, signal, activity, stderr }, cli = workerCli) {
+export function assertWorkerCaller(cli = workerCli) {
   if (process.env.CODEX_GEMINI_CHILD) throw new Error('Workflow children cannot delegate.');
   if (cli === workerCli && !isMainEntry(new URL('./workflow.mjs', import.meta.url).href)) {
     throw new Error('Use the desktop workflow to start Gemini.');
   }
+}
+
+// Always wait for close, including on abort and broken stdin. The bound Worker
+// owns its descendants, so killing this one process closes its private job.
+export function runGemini(request, { threadId, turnId, signal, activity, stderr }, cli = workerCli) {
+  assertWorkerCaller(cli);
   signal.throwIfAborted();
   const child = spawn(process.execPath, [cli, '--codex-turn', threadId, turnId], {
     cwd: request.cwd, windowsHide: true, stdio: 'pipe', env: { ...process.env, CODEX_GEMINI_CHILD: 'worker' }
