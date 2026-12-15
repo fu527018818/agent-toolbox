@@ -42,11 +42,21 @@ test('Windows PowerShell can resolve bare executable names when the parent omits
   assert.equal(env.PATHEXT, undefined);
 });
 
-test('AGY preserves missing or healthy pwsh, unrelated failures, timeouts and failed fallback', () => {
-  const env = { PATH: '.;C:\\PS;' + systemShell, SYSTEMROOT: 'D:\\Windows' };
+test('AGY supplies missing PATHEXT without requiring a CET fallback', () => {
+  const env = Object.freeze({ Path: 'C:\\Git;C:\\PS' });
+  const expected = { ...env, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  const unexpected = () => assert.fail('unexpected probe');
+  assert.deepEqual(windowsAgyEnv({}, unexpected, unexpected), { PATHEXT: expected.PATHEXT });
+  assert.deepEqual(windowsAgyEnv(env, () => false), expected);
+  assert.deepEqual(windowsAgyEnv(env, () => true, () => ({ status: 0 })), expected);
+  assert.deepEqual(windowsAgyEnv(env, () => true, () => ({ status: 1 })), expected);
+  assert.equal(env.PATHEXT, undefined);
+});
+
+test('AGY keeps configured PathExt and PATH when no shell replacement succeeds or is needed', () => {
+  const env = { PATH: '.;C:\\PS;' + systemShell, SYSTEMROOT: 'D:\\Windows', PathExt: '.EXE;.CUSTOM' };
   const unexpected = () => assert.fail('unexpected probe');
   assert.equal(windowsAgyEnv(env, () => false, unexpected), env);
-  assert.deepEqual(windowsAgyEnv({}, unexpected, unexpected), {});
   for (const result of [
     { status: 0 }, { status: 1, stderr: 'other error' }, { status: null, error: new Error('timeout') }
   ]) {
@@ -69,6 +79,7 @@ test('AGY keeps the next working pwsh and all later PATH entries', () => {
   });
   assert.deepEqual(calls, ['C:\\broken\\pwsh.exe', 'C:\\healthy\\pwsh.exe']);
   assert.equal(result.PATH, 'C:\\healthy;C:\\other');
+  assert.equal(result.PATHEXT, '.COM;.EXE;.BAT;.CMD');
 });
 
 test('buildGeminiInvocation builds isolated stream-json invocations across all four modes', async () => {

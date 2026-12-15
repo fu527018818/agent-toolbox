@@ -4,8 +4,11 @@ import { win32 as path } from 'node:path';
 
 // AGY discovers its shell via PATH. Probe exact paths without searching the
 // workspace, and leave unrelated startup failures to AGY.
-export function windowsAgyEnv(env, exists = existsSync, probe = spawnSync) {
-  const keys = Object.keys(env);
+export function windowsAgyEnv(parentEnv, exists = existsSync, probe = spawnSync) {
+  const keys = Object.keys(parentEnv);
+  const env = keys.some(name => name.toUpperCase() === 'PATHEXT')
+    ? parentEnv
+    : { ...parentEnv, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
   const key = keys.find(name => name.toUpperCase() === 'PATH');
   if (!key || !env[key]) return env;
   const entries = env[key].split(';');
@@ -42,9 +45,6 @@ export function windowsAgyEnv(env, exists = existsSync, probe = spawnSync) {
   if (!systemRoot) return env;
   const fallback = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const candidate = filteredEnv();
-  // Codex's Node REPL can omit PATHEXT. Windows PowerShell then resolves
-  // git.exe but cannot find the bare git command used by the read-only rules.
-  if (!keys.some(name => name.toUpperCase() === 'PATHEXT')) candidate.PATHEXT = '.COM;.EXE;.BAT;.CMD';
   return check(fallback, candidate).status === 0 ? candidate : env;
 }
 
