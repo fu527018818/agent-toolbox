@@ -1,7 +1,7 @@
 import { main, isMainEntry } from '../../../shared/worker/cli.mjs';
 import { runWorker } from '../../../shared/worker/runtime.mjs';
 import { geminiAdapter } from './gemini-adapter.mjs';
-import { bindCodexTurn } from './codex-turn.mjs';
+import { bindCodexTurn } from '../scripts/codex-turn.mjs';
 import { spawnAgy } from './spawn-agy.mjs';
 
 export * from '../../../shared/worker/prompt.mjs';

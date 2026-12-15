@@ -14,7 +14,7 @@ import { snapshot, launch } from '../scripts/desktop.mjs';
 
 const windows = { skip: process.platform !== 'win32', timeout: 45000 };
 const hook = fileURLToPath(new URL('../../claude-consult/scripts/interrupt.mjs', import.meta.url));
-const internal = fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url));
+const internal = fileURLToPath(new URL('../worker/run-gemini.mjs', import.meta.url));
 const evidence = { action: 'accept', diff: 'read new hello.txt', checks: 'node test.mjs exited 0' };
 const feedback = [{ location: 'hello.txt', problem: 'missing again', expected: 'Hello again', verify: 'read the text' }];
 
@@ -226,6 +226,22 @@ test('separate invocations never share a process even in the same App turn and d
   assert.equal(new Set(records().map(r => r.agy)).size, 2);
   assert.equal(new Set(records().map(r => r.worker)).size, 2);
   await reaped(records());
+});
+
+test('both Worker transports distinguish provider throttling from ordinary diagnostic text', windows, async t => {
+  for (const delegated of [false, true]) {
+    const { task, start, records } = fixture(t);
+    const input = delegated ? { cwd: task.cwd, mode: 'delegate', action: 'analyze', goal: 'Inspect' } : task;
+    const normal = await start(input, { FAULT: 'diagnostic' });
+    assert.equal(normal.status, delegated ? 'completed' : 'ready_for_acceptance', JSON.stringify(normal));
+    const next = delegated ? input : { ...input, resume: { ...normal.continuation, feedback } };
+    const limited = await start(next, { FAULT: 'http429' });
+    assert.equal(limited.status, 'model_at_capacity', JSON.stringify(limited));
+    assert.equal(limited.continuation, undefined);
+    assert.equal(limited.pause, undefined);
+    assert.equal(records().filter(r => r.kind === 'input').length, 2);
+    await reaped(records());
+  }
 });
 
 test('uncertain writes, malformed or duplicate results, capacity and failed shutdown cannot issue tickets or replay', windows, async t => {

@@ -4,13 +4,13 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { windowsAgyEnv } from '../scripts/spawn-agy.mjs';
+import { windowsAgyEnv } from '../worker/spawn-agy.mjs';
 import {
   WORKER_PREAMBLE,
   buildGeminiInvocation,
   parseStreamJsonOutput,
   runGemini
-} from '../scripts/run-gemini.mjs';
+} from '../worker/run-gemini.mjs';
 
 const cetFailure = { status: 2148734214, stderr: "Fatal error. Your Windows doesn't fully support CET." };
 const systemShell = 'D:\\Windows\\System32\\WindowsPowerShell\\v1.0';

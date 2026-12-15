@@ -199,14 +199,13 @@ for (const agent of selected) {
     installed.push({ agent, skill: name, target, source });
   }
   if (agent === 'codex') {
-    // Retire only this checkout's former skill link. The target still contains
-    // the internal AGY transport and existing Hook commands point there.
+    // The retired directory no longer exists. Compare the link target itself
+    // so a dangling junction from this checkout can still be removed.
     const legacy = path.join(directory, 'gemini-worker');
     if ((await info(legacy))?.isSymbolicLink()) {
-      const real = await fs.realpath(legacy).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-      if (real && path.relative(real, await fs.realpath(path.join(sources, 'gemini-worker'))) === '') {
+      const target = path.resolve(directory, await fs.readlink(legacy));
+      const former = path.join(await fs.realpath(sources), 'gemini-worker');
+      if (path.relative(former, target) === '') {
         await fs.unlink(legacy);
         retired.push(legacy);
       }

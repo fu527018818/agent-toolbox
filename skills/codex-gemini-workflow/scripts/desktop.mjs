@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { important, terminalStatuses, terminalType } from './events.mjs';
+import { expectsCleanExit, important, terminalStatuses, terminalType } from './events.mjs';
 export { snapshot } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
@@ -102,8 +102,7 @@ export function observe(child) {
     for (const stream of [child, child.stdin, child.stdout, lines]) stream.off('error', onError);
     let result;
     try { result = JSON.parse(stdout); } catch { /* no complete result */ }
-    const success = ['completed', 'accepted', 'ready_for_acceptance'].includes(result?.status);
-    if (!terminalStatuses.includes(result?.status) || failure || (success && code !== 0) ||
+    if (!terminalStatuses.includes(result?.status) || failure || (expectsCleanExit(result.status) && code !== 0) ||
         (last && result.workflowId !== last.workflowId)) {
       const error = failure ?? new Error('Workflow stopped without a valid result (exit ' + code + '). Inspect partial edits.');
       reject(error);

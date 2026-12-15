@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
-import { bindCodexTurn, interruptMarker } from '../../gemini-worker/scripts/codex-turn.mjs';
+import { bindCodexTurn, interruptMarker } from './codex-turn.mjs';
 import { consume, readPause, reserveWorkspace, restorePause, savePause } from './checkpoints.mjs';
-import { eventStream, terminalType } from './events.mjs';
+import { eventStream, expectsCleanExit, terminalType } from './events.mjs';
 import { limit, parseRequest } from './contracts.mjs';
-import { createGeminiTask } from './gemini.mjs';
+import { isCapacityError } from './provider-status.mjs';
+import { createGeminiTask } from './worker-client.mjs';
 import { buildGraph, recursionLimit } from './graph.mjs';
-import { capacity, inspectWorkspace } from './nodes.mjs';
+import { inspectWorkspace } from './workspace.mjs';
 import { initial, resultOf, stop } from './state.mjs';
 
 async function prepareResume(runtime, resume, saver, config) {
@@ -35,7 +36,7 @@ async function prepareResume(runtime, resume, saver, config) {
     if (expected !== checkpoint.channel_values.expected) return stop('blocked', 'stale_continuation');
     if (conflicts.length) return stop('blocked', 'scope_conflict', conflicts);
     if (task.mode === 'delegate') {
-      if (kind !== 'followup' || !resume.message) return stop('blocked', 'stale_continuation');
+      if (kind !== 'followup') return stop('blocked', 'stale_continuation');
     } else if (action === 'accept') {
       if (kind !== 'acceptance') return stop('blocked', 'desktop_acceptance_required');
     } else {
@@ -60,12 +61,12 @@ export async function runWorkflow(input, options = {}) {
   const failureSignal = new AbortController();
   const signal = AbortSignal.any([userSignal, failureSignal.signal]);
   const poll = () => { check?.(); signal.throwIfAborted(); };
-  const runtime = { ...options, poll, last: initial() };
-  let ticket, gemini;
+  const runtime = { ...options, poll, last: initial(), gemini: null };
+  let ticket, workerExit;
   function finish(state, { rescan = state.status === 'cancelled' } = {}) {
     runtime.workflowId ??= randomUUID();
     runtime.emit ??= eventStream(runtime.workflowId, progress);
-    const result = { ...resultOf(state), workflowId: runtime.workflowId,
+    const result = { ...resultOf(state, workerExit), workflowId: runtime.workflowId,
       mode: runtime.task?.mode, action: runtime.task?.action };
     if (runtime.task && rescan) {
       try { result.changedFiles = inspectWorkspace(runtime).changedFiles; }
@@ -94,9 +95,7 @@ export async function runWorkflow(input, options = {}) {
     runtime.workflowId = workflowId;
     runtime.emit = eventStream(workflowId, progress);
     if (task.mode === 'collaborate' && !options.worker) {
-      gemini = createGeminiTask({ threadId, turnId, signal, fail: error => failureSignal.abort(error) });
-      runtime.worker = gemini.run;
-      runtime.liveWorker = true;
+      runtime.gemini = createGeminiTask({ threadId, turnId, signal, fail: error => failureSignal.abort(error) });
     }
     const saver = new MemorySaver();
     const config = { configurable: { thread_id: workflowId }, signal, recursionLimit, durability: 'sync' };
@@ -115,11 +114,8 @@ export async function runWorkflow(input, options = {}) {
     const state = await graph.invoke(entry, config);
     runtime.last = state;
     // Do not issue a ticket until both AGY and its Worker have exited cleanly.
-    const exit = await gemini?.close();
+    workerExit = await runtime.gemini?.close();
     poll();
-    if (exit && state.workerResult) {
-      state.workerResult = { code: exit.code, result: { ...state.workerResult.result, exitCode: exit.exitCode } };
-    }
     const kind = state.__interrupt__?.[0]?.value;
     if (kind) {
       const current = inspectWorkspace(runtime);
@@ -139,7 +135,7 @@ export async function runWorkflow(input, options = {}) {
   } catch (error) {
     // LangGraph may reject on abort while an adapter still owns a process.
     failureSignal.abort(error);
-    await gemini?.close();
+    await runtime.gemini?.close();
     await runtime.active?.catch(() => {});
     if (ticket) { consume(ticket, options.directory); ticket = undefined; }
     check?.();
@@ -147,7 +143,7 @@ export async function runWorkflow(input, options = {}) {
     const cancelled = userSignal.aborted || cause?.message === 'user_interrupt';
     if (cancelled && runtime.pendingResume) consume(runtime.pendingResume, options.directory);
     const failure = cancelled ? stop('cancelled', 'user_interrupt') :
-      stop(capacity.test(cause?.message) ? 'model_at_capacity' : 'failed', cause?.message ?? String(cause), runtime.last.feedback);
+      stop(isCapacityError(cause?.message) ? 'model_at_capacity' : 'failed', cause?.message ?? String(cause), runtime.last.feedback);
     return finish({ ...runtime.last, ...failure }, { rescan: true });
   } finally {
     runtime.lease?.release();
@@ -186,7 +182,7 @@ if (isMainEntry(import.meta.url)) {
       // Flush the result and close the workflow's kill-on-close Job handle.
       process.stdout.write(output, () => process.exit(1));
     } else process.stdout.write(output);
-    if (!['ready_for_acceptance', 'accepted', 'completed'].includes(result.status)) process.exitCode = 1;
+    if (!expectsCleanExit(result.status)) process.exitCode = 1;
   } catch (error) {
     const workflowId = randomUUID();
     eventStream(workflowId, event => console.error(JSON.stringify(event)))('failed', 'input', 0, { status: 'failed' });

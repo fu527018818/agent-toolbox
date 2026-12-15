@@ -179,6 +179,8 @@ nodeRepl.write(await closed.finished)
 
 ## 从旧版升级
 
+Gemini Worker 已随 `codex-gemini-workflow` 一起安装在技能内的 `worker/` 目录。桌面调用方式不变。升级安装仅清理直接指向本仓库旧 `skills/gemini-worker` 路径的链接，包括目标已移走的链接。个人目录和指向其他仓库的链接均保留。
+
 专用验收 Hook 已移除。宿主结束回合时不再自动提醒补签，也不再返回 `guardActive`。桌面端直接按上节完成一次签收。旧版写入凭据缺少可核实的写入标识时返回 `unverifiable_write`，仅可取消。先检查已有文件和上次执行结果，禁止重放。
 
 若曾手动安装，获得授权后在 `$CODEX_HOME/hooks.json` 中按脚本路径清理。仅移除指向 `gemini-worker/scripts/codex-guard-hook.mjs` 的命令。检查 `UserPromptSubmit`、`Stop`、`Interrupt`，更早的配置还可能在 `PreToolUse` 和 `SessionEnd` 中登记。保留同一事件下的其他命令，不要删除整个事件。

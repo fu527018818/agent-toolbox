@@ -59,8 +59,11 @@ flowchart TD
 | `scripts/checkpoints.mjs` | 从 MemorySaver 提取已暂停的检查点，校验一次性续接凭据，恢复到新进程。 |
 | `scripts/workspace.mjs` | 保存基线指纹，比较实际累计差异，检查修改边界。 |
 | `scripts/codex.mjs` | 封装 SDK 的只读规划和独立审查，解析结构化结果。 |
-| `scripts/gemini.mjs` | 构造 Worker 请求。委托单次调用，协作按运行持有私有 IPC 通道并确认退出。 |
-| [内部 Worker 的 task-stream.mjs](../skills/gemini-worker/scripts/task-stream.mjs) | 绑定回合和 Windows Job，串行收发 AGY 流式请求，校验会话、进程设置与结果。 |
+| `scripts/gemini.mjs` | 按任务构造提示词、权限和输出格式。写入前发现相关项目技能。 |
+| `scripts/worker-client.mjs` | 启动内部 Worker。委托单次调用，协作按运行持有私有 IPC 通道，取消或交回时确认退出。 |
+| `scripts/provider-status.mjs` | 区分提供方错误和普通诊断文本，判断额度限制、拒绝项及进程结果。 |
+| `scripts/codex-turn.mjs` | 工作流和 Worker 共用回合绑定、中断标记与 Windows Job。 |
+| [worker/run-gemini.mjs](../skills/codex-gemini-workflow/worker/run-gemini.mjs)、[worker/task-stream.mjs](../skills/codex-gemini-workflow/worker/task-stream.mjs) | 校验进程间请求和读写权限，调用 AGY。协作时串行收发请求，核对会话、进程设置和轮次。 |
 | `scripts/events.mjs` | 统一事件结构，筛选统计字段，定义终态和唤醒条件。 |
 | `tests/`、`package.json` 和锁文件 | 用模拟调用验证流程，固定 SDK 版本，使依赖独立于业务工程。 |
 
@@ -68,7 +71,7 @@ flowchart TD
 
 **脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。通过 [thread.runStreamed](https://github.com/openai/codex/blob/main/sdk/typescript/src/thread.ts) 传入 `outputSchema` 和 `signal`，消费真实活动，要求完整的 `turn.completed` 和最终结构化消息。仅无流式方法的适配器沿用 `run()`，流式异常不回退重发。每次审查都开新会话，明确传入原始任务、验收标准、工作区基线、当轮结果和上轮未解决的问题。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
 
-**脚本 → Gemini**　工作流内部解析 [Worker](../skills/gemini-worker/scripts/run-gemini.mjs) 真实路径。单次委托继续使用 stdin/stdout JSON，协作使用本次进程树私有的 Node IPC。桌面端仍通过 stdin 提交任务、stdout 取得最终结果、stderr 接收进度。复用 Worker 的技能发现、Skill Gate、权限和进程回收机制。
+**脚本 → Gemini**　工作流从本技能的 `worker/` 目录解析 Worker 真实路径。单次委托使用 stdin/stdout JSON，协作使用本次进程树私有的 Node IPC。桌面端仍通过 stdin 提交任务、stdout 取得最终结果、stderr 接收进度。工作流生成请求时检查授权范围，Worker 收到请求时核对实际读写参数。Skill Gate 继续在工具执行时生效。
 
 | 标识 | 使用范围 |
 | --- | --- |
@@ -167,7 +170,9 @@ flowchart TD
 
 **离线开销检查**　用相同目标构造 AGY 实际 stdin 的 `message.content`，分析、指定 HEAD 点评、点评追问三个样例从 2026、2341、2075 个字符降到 942、1230、991 个字符。另传的 JSON Schema 均为 452 个字符。这些数字不含 AGY 自身上下文，不能用于估算真实账单。回归测试检查样例长度和权限规则。
 
-在临时 Git 工程中，模拟一次只读分析、点评或追问均采集 4 次指纹，分别在基线或续接校验、派发前、执行后和交回前。单轮协作另有审查后的复查，桌面签收单独核对一次。每次指纹调用 `rev-parse`、`status` 并读取变更文件。保留这些检查以发现阶段间的工作区变化。
+在临时 Git 工程中，成功的只读分析、点评或追问均采集 3 次指纹。基线或续接校验直接用于派发，执行后检查实际差异，交回前再核对是否出现迟到的修改。单轮协作还要在获得写锁后、SDK 审查后各核对一次，共 5 次。签收单独核对一次。每次指纹调用 `rev-parse`、`status` 并读取变更文件。
+
+写入前按目标目录查找 `AGENTS.md`。没有规则文件时跳过技能目录扫描。同一次请求只读取一次共用的规则文本，仍按各子目录解析本地同名技能。下一轮重新发现规则，避免沿用过期内容。
 
 **优先验证的集成风险**　现有 Worker 负责自身进程及其子进程。模拟提供方配合真实 SDK 和 Windows 子进程验证 AbortSignal、IPC、回合中断及子孙进程清理。真实桌面按钮和模型返回仍须单独验证。
 
@@ -175,8 +180,8 @@ flowchart TD
 
 ```cmd
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/gemini-worker/tests/worker_test.mjs
-node --test skills/codex-gemini-workflow/tests/desktop_test.mjs skills/gemini-worker/tests/interrupt_test.mjs skills/claude-consult/tests/interrupt_test.mjs
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs
+node --test skills/codex-gemini-workflow/tests/desktop_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs skills/claude-consult/tests/interrupt_test.mjs
 node --test tests/install_test.mjs tests/worker_install_test.mjs
 git diff --check
 ```

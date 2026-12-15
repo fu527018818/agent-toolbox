@@ -8,10 +8,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { runWorkflow } from '../scripts/workflow.mjs';
-import { runGemini, workerRequest } from '../scripts/gemini.mjs';
+import { workerRequest } from '../scripts/gemini.mjs';
+import { runWorkerOnce } from '../scripts/worker-client.mjs';
 import { snapshot, launch } from '../scripts/desktop.mjs';
-import { buildGeminiInvocation } from '../../gemini-worker/scripts/gemini-adapter.mjs';
+import { buildGeminiInvocation } from '../worker/gemini-adapter.mjs';
 import { parseRequest } from '../scripts/contracts.mjs';
+import { isCapacityError, isModelAtCapacityText } from '../scripts/provider-status.mjs';
 import { allowed, digest } from '../scripts/workspace.mjs';
 import { alive, cancelled, started, until, windows, workerFixture } from '../../../tests/windows-worker-fixture.mjs';
 
@@ -182,6 +184,25 @@ test('project skill discovery includes rules for planned subdirectories without 
   assert.equal(request.addDir, undefined);
 });
 
+test('shared AGENTS text is read once per request but same-name skills still resolve locally', t => {
+  const { task, cwd, write } = project(t);
+  const paths = ['src/a', 'src/b'];
+  const skill = '.agents/skills/workflow-fixture/SKILL.md';
+  for (const dir of paths) {
+    fs.mkdirSync(path.dirname(path.join(cwd, dir, skill)), { recursive: true });
+    write(dir + '/' + skill, 'local rules');
+  }
+  write('AGENTS.md', 'Use `workflow-fixture`.');
+  const read = t.mock.method(fs, 'readFileSync');
+  const discover = () => JSON.parse(workerRequest(task, { ...plan, paths }, []).prompt.split('\n').at(-1)).skills;
+  assert.deepEqual(discover(), paths.map(dir => path.join(cwd, dir, skill).replaceAll('\\', '/')));
+  const reads = () => read.mock.calls.filter(call => call.arguments[0] === path.join(cwd, 'AGENTS.md')).length;
+  assert.equal(reads(), 1);
+  write('AGENTS.md', 'No additional skills.');
+  assert.deepEqual(discover(), []);
+  assert.equal(reads(), 2);
+});
+
 test('cross-process repair rediscovers skills for planned, changed and allowed paths without widening scope', async t => {
   const { task, cwd, write } = project(t);
   for (const name of ['planned', 'changed', 'other', 'private']) {
@@ -233,6 +254,17 @@ test('cross-process repair rediscovers skills for planned, changed and allowed p
   assert.deepEqual(prompt.skills.map(file => path.basename(path.dirname(file))).sort(), ['changed', 'other', 'planned']);
 });
 
+test('capacity diagnostics recognize provider codes without treating file paths or timings as limits', () => {
+  for (const text of ['RATE_LIMIT_EXCEEDED', 'HTTP/2 429', 'Your quota is exhausted', 'RESOURCE_EXHAUSTED']) {
+    assert.ok(isModelAtCapacityText(text), text);
+  }
+  for (const text of ['429 ms', 'quota remaining: 12', 'loaded C:/work/quota/config']) {
+    assert.equal(isModelAtCapacityText(text), false, text);
+  }
+  assert.ok(isCapacityError('usage limit'));
+  assert.equal(isCapacityError('ENOENT: C:/work/quota/config'), false);
+});
+
 test('SDK capacity, invalid JSON and nested invocations fail closed', async t => {
   const { task } = project(t);
   const deps = mock({ onRun() { throw new Error('429 quota exceeded'); } });
@@ -244,7 +276,7 @@ test('SDK capacity, invalid JSON and nested invocations fail closed', async t =>
   invalid.codex.startThread = () => ({ run: async () => ({ finalResponse: 'broken' }) });
   assert.equal((await runWorkflow(task, invalid)).status, 'failed');
   assert.equal(invalid.requests.length, 0);
-  for (const entry of [cli, fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url))]) {
+  for (const entry of [cli, fileURLToPath(new URL('../worker/run-gemini.mjs', import.meta.url))]) {
     const result = spawnSync(process.execPath, [entry], { windowsHide: true, encoding: 'utf8',
       env: { ...process.env, CODEX_GEMINI_CHILD: 'sdk' }, input: '{}' });
     assert.equal(result.status, 1);
@@ -256,8 +288,8 @@ test('SDK capacity, invalid JSON and nested invocations fail closed', async t =>
     const nested = mock();
     assert.match((await runWorkflow(task, nested)).reason, /Nested workflow/);
     assert.deepEqual(nested.calls, []);
-    assert.throws(() => runGemini({}, {}), /cannot delegate/);
-    const internal = await import('../../gemini-worker/scripts/run-gemini.mjs');
+    assert.throws(() => runWorkerOnce({}, {}), /cannot delegate/);
+    const internal = await import('../worker/run-gemini.mjs');
     await assert.rejects(internal.runGemini({ dryRun: true }, {}), /cannot delegate/);
   } finally {
     if (previous === undefined) delete process.env.CODEX_GEMINI_CHILD;
@@ -305,7 +337,7 @@ test('worker transport, non-clean outcomes, capacity and missing IDs never start
     [{ outcome: 'model_at_capacity', abortedReason: 'model_at_capacity' }, 'model_at_capacity'],
     [{ outcome: 'incomplete' }, 'failed'], [{ outcome: 'failed' }, 'failed'], [{ exitCode: 1 }, 'failed'],
     [{ sessionId: null }, 'failed'], [{ sessionId: '--last' }, 'failed'], [{ structuredOutput: {} }, 'failed'],
-    [{ abortedReason: 'user_interrupt' }, 'cancelled'], [{}, 'failed', 7],
+    [{ abortedReason: 'user_interrupt' }, 'cancelled'], [{}, 'failed', 7], [{ exitCode: undefined }, 'failed', null],
     [{ structuredOutput: { ...report, blockers: [blocker] } }, 'blocked']
   ];
   for (const [override, status, code = 0] of cases) {
@@ -780,6 +812,21 @@ test('delegate analyze and commit review remain read-only on follow-up and never
   }
 });
 
+test('read-only handoff blocks late workspace drift without scheduling another provider', async t => {
+  const { cwd, write } = project(t);
+  const task = { cwd, mode: 'delegate', action: 'analyze', goal: 'Inspect this project' };
+  const deps = delegateMock();
+  deps.progress = event => {
+    if (event.stage === 'inspect' && event.type === 'stage_completed') write('user.txt', 'changed after inspection');
+  };
+  const result = await runWorkflow(task, deps);
+  assert.equal(result.reason, 'workspace_changed');
+  assert.deepEqual(result.changedFiles, ['user.txt']);
+  assert.equal(result.continuation, undefined);
+  assert.equal(deps.calls.length, 1);
+  assert.equal(deps.sdkCalls, 0);
+});
+
 test('delegate execute relays questions and replies with the same authorization, no review or automatic repair', async t => {
   const { cwd, task: { baseline }, write } = project(t);
   const task = { mode: 'delegate', action: 'execute', authorized: true, cwd, goal: 'Implement it', baseline, allowedPaths: ['src'] };
@@ -992,10 +1039,10 @@ test('delegate cancellation awaits cleanup and never issues a continuation for l
 
 test('only the desktop launcher may start production providers and neither child can start a workflow', async t => {
   const { task } = project(t);
-  const { runGemini: internal } = await import('../../gemini-worker/scripts/run-gemini.mjs');
+  const { runGemini: internal } = await import('../worker/run-gemini.mjs');
   await assert.rejects(internal({}), /Internal Worker/);
   assert.match((await runWorkflow(task, { progress() {} })).reason, /desktop workflow/);
-  assert.throws(() => runGemini(task, {}), /desktop workflow/);
+  assert.throws(() => runWorkerOnce(task, {}), /desktop workflow/);
   const env = { ...process.env };
   delete env.CODEX_GEMINI_CHILD;
   const direct = spawnSync(process.execPath, [cli, '--codex-turn', appThread, randomUUID()], {
@@ -1028,14 +1075,14 @@ test('worker bridge passes desktop IDs only as arguments, streams progress and d
   ].join('\n'));
   const stderr = new PassThrough();
   const opts = { threadId: randomUUID(), turnId: randomUUID(), signal: new AbortController().signal, stderr };
-  const response = await runGemini({ cwd: task.cwd, prompt: '中文' }, opts, file);
+  const response = await runWorkerOnce({ cwd: task.cwd, prompt: '中文' }, opts, file);
   assert.equal(response.code, 3);
   assert.equal(response.result.input.prompt, '中文');
   assert.deepEqual(response.result.args, ['--codex-turn', opts.threadId, opts.turnId]);
   assert.match(stderr.read().toString(), /progress/);
   assert.throws(() => launch({}, task), /metadata/);
   fs.writeFileSync(file, "console.log('not JSON')");
-  await assert.rejects(runGemini(task, opts, file), /Invalid Worker JSON/);
+  await assert.rejects(runWorkerOnce(task, opts, file), /Invalid Worker JSON/);
 });
 
 test('Windows interrupt reaches a real SDK with a dummy executable and a bound Worker, without leaking descendants', windows, async t => {

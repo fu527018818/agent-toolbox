@@ -36,6 +36,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   record({ kind: 'input', seq: ++seq, resumed, agy: process.pid, worker: process.ppid, child: descendant?.pid });
   if (FAULT === 'partial') process.exit(8);
   if (FAULT === 'capacity') { console.error('quota exceeded'); continue; }
+  if (FAULT === 'http429') { console.error('HTTP 429 Too Many Requests'); continue; }
+  if (FAULT === 'diagnostic') console.error('Read C:/work/quota/config in 429 ms');
   if (FAULT === 'broken') { console.log('{incomplete'); continue; }
   if (FAULT === 'busy') continue;
   if (seq === 1) send({ event: 'init', conversation_id: SESSION });

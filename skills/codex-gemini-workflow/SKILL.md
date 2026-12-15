@@ -9,7 +9,7 @@ description: >-
 
 # Gemini 委托与协作
 
-所有 Gemini 任务共用一个入口。仅桌面端主会话可按[桌面用法](references/usage.md)调用 `desktop.mjs` 的 `launch(nodeRepl.requestMeta, task)`，由它启动 `workflow.mjs` 和 LangGraph。禁止直接运行 AGY、`run-gemini.mjs`、导入底层 `runGemini()` 或另写启动脚本。SDK 子会话、Gemini 和其他受托执行者禁止递归委派。
+所有 Gemini 任务共用一个入口。仅桌面端主会话可按[桌面用法](references/usage.md)调用 `scripts/desktop.mjs` 的 `launch(nodeRepl.requestMeta, task)`，由它启动 `workflow.mjs` 和 LangGraph。`worker/` 是本技能内部的执行层。禁止直接运行 AGY、执行或导入内部 Worker、另写启动脚本。SDK 子会话、Gemini 和其他受托执行者禁止递归委派。
 
 ## 先判断用户意图
 

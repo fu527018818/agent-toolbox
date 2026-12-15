@@ -2,9 +2,11 @@ import path from 'node:path';
 import { parseTranscript } from '../../../shared/worker/result.mjs';
 import { normalizeRequest, reviewTarget } from '../../../shared/worker/request.mjs';
 import { buildPrompt } from '../../../shared/worker/prompt.mjs';
+import { isModelAtCapacityText } from '../scripts/provider-status.mjs';
+
+export { isModelAtCapacityText };
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
-const MODEL_CAPACITY_RE = /(?:selected model is at capacity|model is (?:currently )?(?:overloaded|at capacity)|resource_exhausted|quota exceeded|rate limit exceeded)\b/i;
 
 const RECURSION_DENY_RULES = [
   'command(codex)',
@@ -180,10 +182,6 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     stdinPayload,
     sessionId, capacityThreshold, workflowMode: options.workflowMode ?? 'collaborate'
   };
-}
-
-export function isModelAtCapacityText(text) {
-  return typeof text === 'string' && MODEL_CAPACITY_RE.test(text);
 }
 
 const toolSteps = new WeakMap();

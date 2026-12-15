@@ -23,7 +23,7 @@ after(() => {
 });
 
 const { runCodex } = await import('../skills/codex-worker/scripts/run-codex.mjs');
-const { runGemini } = await import('../skills/gemini-worker/scripts/run-gemini.mjs');
+const { runGemini } = await import('../skills/codex-gemini-workflow/worker/run-gemini.mjs');
 const { acquireSlot } = await import('../shared/worker/state.mjs');
 const { buildWorkerPreamble } = await import('../shared/worker/prompt.mjs');
 const env = { ...process.env, CODEX_HOME: fixture };

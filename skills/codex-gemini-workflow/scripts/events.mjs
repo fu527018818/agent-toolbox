@@ -22,8 +22,9 @@ export function eventStream(workflowId, send) {
   };
 }
 
-export const terminalStatuses = ['ready_for_acceptance', 'needs_review', 'blocked', 'failed',
-  'cancelled', 'model_at_capacity', 'accepted', 'completed'];
+const cleanExits = ['ready_for_acceptance', 'accepted', 'completed'];
+export const terminalStatuses = [...cleanExits, 'needs_review', 'blocked', 'failed', 'cancelled', 'model_at_capacity'];
+export const expectsCleanExit = status => cleanExits.includes(status);
 
 export function terminalType({ status, reason }) {
   if (status === 'blocked' && reason === 'decision_required') return 'decision_required';

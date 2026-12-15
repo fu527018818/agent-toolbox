@@ -34,7 +34,7 @@ export function stop(status, reason, unresolved = []) {
   return { status, reason, unresolved };
 }
 
-export function resultOf(state) {
+export function resultOf(state, workerExit) {
   const { stage, roundsUsed, sessionId, changedFiles, usage, status, reason, unresolved,
     workerResult, report, assessment } = state;
   const output = { stage, roundsUsed, sessionId, changedFiles, checks: report?.checks ?? [],
@@ -45,8 +45,9 @@ export function resultOf(state) {
     output.questions = report.questions;
   }
   if (workerResult) {
-    const { code, result } = workerResult;
-    const { exitCode, outcome, abortedReason, error, errors = [], deniedActions = [], stderr } = result;
+    const { result } = workerResult;
+    const { outcome, abortedReason, error, errors = [], deniedActions = [], stderr } = result;
+    const { code, exitCode } = workerExit ?? { code: workerResult.code, exitCode: result.exitCode };
     output.worker = { code, exitCode, outcome, abortedReason, error, errors, deniedActions };
     if (stderr && !['ready_for_acceptance', 'completed'].includes(status)) output.worker.stderr = stderr;
   }

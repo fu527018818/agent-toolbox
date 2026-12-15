@@ -8,7 +8,7 @@ import { alive, cancelled, started, until, windows, workerFixture } from '../../
 import { fileURLToPath } from 'node:url';
 import { interruptMarker } from '../scripts/codex-turn.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/run-gemini.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../worker/run-gemini.mjs', import.meta.url));
 const hook = fileURLToPath(new URL('../../claude-consult/scripts/interrupt.mjs', import.meta.url));
 
 function notifyHook(event, thread, turn) {

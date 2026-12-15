@@ -22,13 +22,14 @@ skills/                         九个技能的入口、说明和界面元数据
     scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
     scripts/events.mjs          三类事件、统计字段及唤醒规则
     scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
-    scripts/nodes.mjs           规划、实现、实际差异检查、审查及验收准备
+    scripts/nodes.mjs           规划、执行、审查及验收准备
+    scripts/workspace.mjs       Git 指纹、实际差异与授权范围检查
+    scripts/gemini.mjs          项目技能发现与 Gemini 请求构造
+    scripts/worker-client.mjs   单次调用、协作进程复用和回收
+    worker/run-gemini.mjs       工作流内部的 Antigravity CLI（agy）入口
+    worker/task-stream.mjs      单次协作运行内串行收发 AGY 请求
     references/
-    tests/                      临时 Git 工程与模拟模型测试
-  gemini-worker/                工作流内部组件，不安装为独立技能
-    scripts/run-gemini.mjs      本地无头调用 Antigravity CLI（agy）的执行包装脚本（默认跟随 agy 模型，屏蔽递归委托与桌面噪音）
-    scripts/task-stream.mjs     单次协作运行内串行收发 AGY 请求
-    tests/                      参数构建与中断测试
+    tests/                      临时 Git 工程、模拟模型、Worker 和中断测试
   audit-refactor-project/
   code-analysis/
   concise-plan-docs/
@@ -165,7 +166,7 @@ node --test tests/worker_install_test.mjs
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs skills/codex-gemini-workflow/tests/desktop_test.mjs
 
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs
 
 # Windows 共享停止钩子，使用隔离环境，不连接 SSH
 node --test skills/claude-consult/tests/interrupt_test.mjs

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { createTranscript, summarize } from '../../../shared/worker/result.mjs';
 import { acquireSlot, rememberSession, sessionReadOnly } from '../../../shared/worker/state.mjs';
-import { bindCodexTurn } from './codex-turn.mjs';
+import { bindCodexTurn } from '../scripts/codex-turn.mjs';
 import { buildGeminiInvocation, geminiAdapter } from './gemini-adapter.mjs';
 import { spawnAgy } from './spawn-agy.mjs';
 

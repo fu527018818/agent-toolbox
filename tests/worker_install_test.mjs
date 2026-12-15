@@ -20,7 +20,7 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
     const install = target => JSON.parse(execFileSync(process.execPath, [path.join(repo, 'install.mjs'), target], opts));
     try {
       for (const file of ['install.mjs', 'shared/worker', 'hooks/skill-gate.mjs', 'skills/claude-consult/scripts',
-        'skills/gemini-worker/scripts', 'skills/codex-gemini-workflow']) {
+        'skills/codex-gemini-workflow']) {
         await fs.cp(path.join(source, file), path.join(repo, file), {
           recursive: true, filter: file => path.basename(file) !== 'node_modules'
         });
@@ -42,12 +42,13 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
         "import {pathToFileURL} from 'node:url';",
         "const root = pathToFileURL(process.argv[2]).href;",
         "const { createCodex } = await import(root + '/scripts/codex.mjs');",
-        "const { workerCli } = await import(root + '/scripts/gemini.mjs');",
+        "const { workerCli } = await import(root + '/scripts/worker-client.mjs');",
         "await import(root + '/scripts/workflow.mjs');",
+        "await import(root + '/worker/task-stream.mjs');",
         "console.log(JSON.stringify([typeof (await createCodex()).startThread, workerCli]));"
       ].join('\n'));
       const resolve = () => JSON.parse(execFileSync(process.execPath, [probe, linked], opts));
-      assert.deepEqual(resolve(), ['function', await fs.realpath(path.join(repo, 'skills/gemini-worker/scripts/run-gemini.mjs'))]);
+      assert.deepEqual(resolve(), ['function', await fs.realpath(path.join(workflow, 'worker/run-gemini.mjs'))]);
       const keepSdk = path.join(workflow, 'node_modules/keep');
       await fs.writeFile(keepSdk, 'unchanged');
       install('codex');
