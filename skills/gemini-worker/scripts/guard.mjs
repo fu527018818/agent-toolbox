@@ -26,6 +26,10 @@ function evidence(value) {
   return hash(value.trim());
 }
 
+export function matchesAcceptance(decision, { diff, checks }) {
+  return decision?.diff === evidence(diff) && decision.checks === evidence(checks);
+}
+
 // The prompt hook only registers this turn. No inference of user intent.
 // Each write owns a separate record so late completions cannot replace a newer run.
 export function turnGuard(thread, turn) {

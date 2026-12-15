@@ -18,7 +18,9 @@ skills/                         九个技能的入口、说明和界面元数据
     references/
     tests/                      参数构建与 JSONL 解析测试
   codex-gemini-workflow/
-    scripts/workflow.mjs        Windows 本地规划、实现、返工和独立审查
+    scripts/workflow.mjs        本地 JSON 入口、取消和桌面续接
+    scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
+    scripts/nodes.mjs           规划、实现、实际差异检查、审查及验收准备
     references/
     tests/                      临时 Git 工程与模拟模型测试
   gemini-worker/                工作流内部组件，不安装为独立技能
@@ -95,7 +97,9 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 ### Codex 与 Gemini 协作实现
 
-Windows 上执行 `node install.mjs codex` 会按锁文件将 Codex SDK 和平台 CLI 安装到新 Skill 自己的 `node_modules`。需要 Node.js 22+。按[桌面启动与验收](skills/codex-gemini-workflow/references/usage.md)显式授权后，SDK 只读规划，Gemini 实现和验证，SDK 每轮独立审查。最多五轮，最后由桌面端验收。`@gemini` 实现请求统一走此流程。升级时自动移除指向本仓库的旧 `gemini-worker` 链接，保留个人目录。安装器不会启用或信任[可选验收守卫](skills/codex-gemini-workflow/references/usage.md#验收守卫)。
+Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文件把 LangGraph.js、Zod、Codex SDK 和平台 CLI 安装到 Skill 自己的 `node_modules`，检查包版本、二进制文件和模块导入。无需修改业务工程或配置 LangSmith。升级时自动移除指向本仓库的旧 `gemini-worker` 链接，保留个人目录。底层 [runGemini 模块](skills/gemini-worker/scripts/run-gemini.mjs)仍可独立调用，桌面端只有一个 `@gemini` 入口。
+
+[协作流程](docs/codex-gemini-workflow-plan.md)采用 LangGraph.js 的 Evaluator-Optimizer 模式。Codex SDK 只读规划，Gemini 实现、自审和测试，SDK 在新线程中独立检查实际差异。只有明确的返工意见才自动回到原 Gemini 会话，最多五轮。未决问题、人工复核和最终验收交回桌面端，脚本返回 JSON 并退出。需要续接时按[桌面用法](skills/codex-gemini-workflow/references/usage.md#续接和验收)带回原任务和临时目录中的一次性检查点。没有工作流数据库或常驻服务。安装器不会启用或信任[可选验收守卫](skills/codex-gemini-workflow/references/usage.md#验收守卫)。
 
 ### Windows 停止联动
 

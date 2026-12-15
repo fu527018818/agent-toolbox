@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverInstalledSkills, extractReferencedSkills, findAgentsFiles } from '../../../hooks/skill-gate.mjs';
-import { reportSchema } from './contracts.mjs';
+import { outputSchema, reportSchema } from './contracts.mjs';
 
 export const workerCli = fs.realpathSync(fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url)));
 
@@ -35,13 +35,14 @@ export function workerRequest(task, plan, feedback, sessionId) {
     mode: sessionId ? 'resume' : 'execute', ...(sessionId ? { sessionId } : {}),
     cwd, prompt, progress: true, readOnly: false, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
     denyRules: ['command(regex:.*workflow\\.mjs.*)', 'command(regex:.*accept\\.mjs.*)'],
-    outputSchema: JSON.stringify(reportSchema)
+    outputSchema: JSON.stringify(outputSchema(reportSchema))
   };
 }
 
 // Always wait for close, including on abort and broken stdin. The bound Worker
 // owns its descendants, so killing this one process closes its private job.
 export function runGemini(request, { threadId, turnId, signal, stderr = process.stderr }, cli = workerCli) {
+  if (process.env.CODEX_GEMINI_CHILD) throw new Error('Workflow children cannot delegate.');
   signal.throwIfAborted();
   const child = spawn(process.execPath, [cli, '--codex-turn', threadId, turnId], {
     cwd: request.cwd, windowsHide: true, stdio: 'pipe', env: { ...process.env, CODEX_GEMINI_CHILD: 'worker' }

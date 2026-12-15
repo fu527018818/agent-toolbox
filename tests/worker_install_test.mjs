@@ -43,6 +43,7 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
         "const root = pathToFileURL(process.argv[2]).href;",
         "const { createCodex } = await import(root + '/scripts/codex.mjs');",
         "const { workerCli } = await import(root + '/scripts/gemini.mjs');",
+        "await import(root + '/scripts/workflow.mjs');",
         "console.log(JSON.stringify([typeof (await createCodex()).startThread, workerCli]));"
       ].join('\n'));
       const resolve = () => JSON.parse(execFileSync(process.execPath, [probe, linked], opts));
@@ -54,6 +55,17 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
       await fs.unlink(sdk);
       install('codex');
       assert.equal(resolve()[0], 'function');
+      for (const file of ['@langchain/langgraph/dist/index.js', '@langchain/langgraph-checkpoint/package.json',
+        'zod/index.js']) {
+        await t.test('repairs workflow dependency ' + file, async () => {
+          const target = path.join(workflow, 'node_modules', file);
+          const original = await fs.readFile(target);
+          await fs.writeFile(target, file.endsWith('.json') ? '{"version":"0.0.0"}' : '');
+          install('codex');
+          assert.ok((await fs.readFile(target)).equals(original));
+          assert.equal(resolve()[0], 'function');
+        });
+      }
       const native = path.join(modules, '@koromix', 'koffi-win32-' + process.arch);
       const binary = path.join(native, 'win32_' + process.arch, 'koffi.node');
       assert.ok((await fs.stat(binary)).size > 0);

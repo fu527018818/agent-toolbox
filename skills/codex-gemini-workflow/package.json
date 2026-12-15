@@ -2,7 +2,11 @@
   "name": "agent-toolbox-codex-gemini-workflow",
   "private": true,
   "type": "module",
+  "engines": { "node": ">=22" },
   "dependencies": {
-    "@openai/codex-sdk": "0.177.4"
+    "@langchain/core": "1.5.5",
+    "@langchain/langgraph": "1.8.1",
+    "@openai/codex-sdk": "0.177.4",
+    "zod": "4.6.7"
   }
 }

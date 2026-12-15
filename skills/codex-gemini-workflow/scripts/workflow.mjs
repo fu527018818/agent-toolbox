@@ -1,203 +1,144 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { Command, MemorySaver } from '@langchain/langgraph';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
-import { bindCodexTurn } from '../../gemini-worker/scripts/codex-turn.mjs';
-import { askCodex, createCodex } from './codex.mjs';
-import { findings, parseOutput, reportSchema, requestSchema, validate } from './contracts.mjs';
-import { runGemini, workerRequest } from './gemini.mjs';
-import { allowed, changes, digest, relativeFile, snapshot } from './workspace.mjs';
+import { bindCodexTurn, interruptMarker } from '../../gemini-worker/scripts/codex-turn.mjs';
+import { matchesAcceptance, turnGuard } from '../../gemini-worker/scripts/guard.mjs';
+import { consume, readPause, restorePause, savePause } from './checkpoints.mjs';
+import { limit, requestSchema, resumeSchema, validate } from './contracts.mjs';
+import { buildGraph, recursionLimit } from './graph.mjs';
+import { capacity, inspectWorkspace } from './nodes.mjs';
+import { initial, resultOf, stop } from './state.mjs';
 
-const limit = 5;
-const validSession = id => typeof id === 'string' && id.length > 0 && !/^-|\s/.test(id);
-const capacity = /model_at_capacity|at capacity|overloaded|resource_exhausted|rate.limit|quota|usage limit|too many requests|\b429\b/i;
-
-// A continuation is single-use even when a repair happened to leave identical
-// bytes. Only a digest is stored, and competing launches cannot both unlink it.
-function checkpointFile(checkpoint) {
-  return path.join(os.tmpdir(), 'agent-toolbox-resume-' + digest([os.homedir(), checkpoint]));
-}
-function consume(checkpoint) {
-  try { fs.unlinkSync(checkpointFile(checkpoint)); return true; }
-  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-}
-
-function validateTask(task) {
-  validate(task, requestSchema, 'task');
-  if (!task.authorized) throw new Error('Explicit implementation authorization required.');
-  if (!task.acceptance.length || !task.allowedPaths.length) throw new Error('Missing acceptance criteria or scope.');
-  for (const rule of [...task.allowedPaths, ...task.excludedPaths]) {
-    if (rule !== '.' && !relativeFile(rule)) {
-      throw new Error('Expected literal relative file or directory paths.');
+async function prepareResume(runtime, resume, saver, config) {
+  const { task, threadId, directory, last, poll } = runtime;
+  const saved = readPause(resume, runtime);
+  if (!saved) return stop('blocked', 'stale_continuation');
+  const { turnId, guardRun, checkpoint, kind } = saved;
+  const previous = turnGuard(threadId, turnId);
+  const action = resume.action ?? 'rework';
+  if (previous.cancelled() || fs.existsSync(interruptMarker(threadId, turnId))) {
+    consume(resume, directory);
+    return stop('cancelled', 'user_interrupt');
+  }
+  if (action !== 'cancel') {
+    const { changedFiles, expected, conflicts } = inspectWorkspace(task);
+    last.changedFiles = changedFiles;
+    if (expected !== checkpoint.channel_values.expected) return stop('blocked', 'stale_continuation');
+    if (conflicts.length) return stop('blocked', 'scope_conflict', conflicts);
+    const guarded = guardRun && previous.state();
+    if (guardRun && (guarded?.last?.id !== guardRun || guarded.running)) return stop('blocked', 'superseded_write');
+    if (action === 'accept') {
+      if (kind !== 'acceptance' || (guardRun && !matchesAcceptance(guarded.decision, resume))) {
+        return stop('blocked', 'desktop_acceptance_required');
+      }
+    } else {
+      if (resume.roundsUsed >= limit) return stop('blocked', 'round_limit', resume.feedback);
+      if ((action === 'decide') !== (kind === 'decision')) return stop('blocked', 'decision_required');
+      if (resume.roundsUsed && (!resume.sessionId || !resume.feedback)) return stop('blocked', 'feedback_required');
     }
   }
+  await restorePause(saver, config, saved);
+  poll();
+  if (!consume(resume, directory)) return stop('blocked', 'stale_continuation');
+  const resolved = resume.decisions ? { ...task, decisions: [...task.decisions, ...resume.decisions] } : task;
+  return new Command({ resume: { task: resolved, action, feedback: resume.feedback, changedFiles: last.changedFiles } });
 }
 
-function evidenceGaps(task, report, review, files) {
-  const gaps = [];
-  for (const file of files) if (!review.inspectedFiles.includes(file)) gaps.push('Unreviewed path: ' + file);
-  for (const file of report.files) if (!files.includes(file)) gaps.push('Reported change missing from Git: ' + file);
-  for (const criterion of task.acceptance) {
-    if (!review.evidence.some(item => item.criterion === criterion &&
-        !/^(ok|yes|pass(ed)?|done|true|n\/a|通过|完成|符合|已验证)[.!。！\s]*$/i.test(item.evidence.trim()))) {
-      gaps.push('Missing evidence: ' + criterion);
-    }
-  }
-  for (const command of task.checks) {
-    if (!report.checks.some(check => check.command === command)) gaps.push('Missing check: ' + command);
-  }
-  for (const { command, exitCode } of report.checks) if (exitCode !== 0) gaps.push(command + ' exited ' + exitCode);
-  return gaps;
-}
-
-function workerFailure(code, result) {
-  const { outcome, abortedReason, error, errors = [], deniedActions = [] } = result;
-  if (abortedReason === 'user_interrupt') return 'cancelled';
-  if (outcome === 'model_at_capacity' || abortedReason === 'model_at_capacity' || result.capacityErrorCount ||
-      capacity.test([error, ...errors, result.stderr].join(' '))) return 'model_at_capacity';
-  if (code !== 0 || result.exitCode !== 0 || result.ok !== true || abortedReason || result.readOnly === true ||
-      !['completed', 'needs_review'].includes(outcome)) return 'failed';
-  if (outcome === 'needs_review' || error || errors.length || deniedActions.length) return 'needs_review';
-}
-
-export async function runWorkflow(input, {
-  threadId, turnId, signal = new AbortController().signal, check, codex, worker = runGemini, consumeCheckpoint,
-  stderr = process.stderr, progress = event => stderr.write(JSON.stringify(event) + '\n')
-} = {}) {
+export async function runWorkflow(input, options = {}) {
   const start = Date.now();
-  const result = { stage: 'baseline', roundsUsed: 0, sessionId: null, changedFiles: [],
-    checks: [], evidence: [], unresolved: [], usage: { sdk: [], gemini: [] } };
-  let task, expected, current, plan, feedback = [];
-  function poll() {
-    check?.();
-    signal.throwIfAborted();
-  }
-  function enter(stage) {
-    result.stage = stage;
-    progress({ stage, round: result.roundsUsed });
-    poll();
-  }
-  function inspect() {
-    current = snapshot(task.cwd);
-    const delta = changes(task, current);
-    result.changedFiles = delta.files;
-    return delta.conflicts;
-  }
-  function checkpoint() {
-    return digest([task, current, result.sessionId, result.roundsUsed]);
-  }
-  function stop(status, reason, unresolved = []) {
-    check?.();
-    if (signal.aborted || status === 'cancelled') {
-      status = 'cancelled';
-      reason = 'user_interrupt';
-      result.abortedReason = reason;
+  const { threadId, turnId, guard, signal = new AbortController().signal, check, stderr = process.stderr,
+    progress = event => stderr.write(JSON.stringify(event) + '\n') } = options;
+  const poll = () => { check?.(); signal.throwIfAborted(); };
+  const runtime = { ...options, poll, progress, stderr, last: initial() };
+  let ticket;
+  function finish(state) {
+    const result = { ...resultOf(state), workflowId: runtime.workflowId, durationMs: Date.now() - start };
+    if (ticket) {
+      result.pause = ticket;
+      if (state.roundsUsed < limit) result.continuation = ticket;
     }
-    if (['ready_for_acceptance', 'needs_review'].includes(status) && result.sessionId && result.roundsUsed < limit) {
-      result.continuation = { sessionId: result.sessionId, roundsUsed: result.roundsUsed, checkpoint: checkpoint() };
-    }
-    progress({ stage: result.stage, round: result.roundsUsed, status });
-    return { ...result, status, reason, unresolved, durationMs: Date.now() - start };
+    progress({ stage: state.stage, round: state.roundsUsed, status: state.status });
+    return result;
   }
 
   try {
-    const { resume, ...request } = input;
-    validateTask(request);
-    task = request;
-    enter('baseline');
-    const conflicts = inspect();
-    if (resume !== undefined) {
-      if (!validSession(resume?.sessionId) || !Number.isInteger(resume.roundsUsed) ||
-          resume.roundsUsed < 1 || resume.roundsUsed > limit) throw new Error('Invalid continuation identity or round count.');
-      result.roundsUsed = resume.roundsUsed;
-      result.sessionId = resume.sessionId;
-      feedback = validate(resume.feedback, findings, 'feedback');
-      if (!feedback.length) throw new Error('Desktop feedback required.');
-      if (result.roundsUsed === limit) return stop('blocked', 'round_limit', feedback);
-      if (resume.checkpoint !== checkpoint() || (consumeCheckpoint && !consumeCheckpoint(resume.checkpoint))) {
-        return stop('blocked', 'stale_continuation', feedback);
-      }
-    } else if (digest(task.baseline) !== digest(current)) {
-      return stop('blocked', 'baseline_changed', result.changedFiles);
-    }
-    if (conflicts.length) return stop('blocked', 'scope_conflict', conflicts);
-    expected = digest(current);
-    if (!resume) {
-      enter('plan');
-      codex ??= await createCodex();
-      plan = await askCodex(codex, 'plan', { task }, signal, result.usage.sdk);
+    if (process.env.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
+    poll();
+    const { resume: raw, ...request } = input;
+    const task = validate(request, requestSchema, 'task');
+    runtime.task = task;
+    const resume = raw === undefined ? null : validate(raw, resumeSchema, 'resume');
+    const workflowId = resume?.workflowId ?? randomUUID();
+    runtime.workflowId = workflowId;
+    const saver = new MemorySaver();
+    const config = { configurable: { thread_id: workflowId }, signal, recursionLimit, durability: 'sync' };
+    const graph = buildGraph(runtime, saver);
+    runtime.last = initial(task);
+    let entry = runtime.last;
+    progress({ stage: 'workflow', workflowId });
+    if (resume) {
+      Object.assign(runtime.last, { stage: 'resume', roundsUsed: resume.roundsUsed, sessionId: resume.sessionId });
+      entry = await prepareResume(runtime, resume, saver, config);
       poll();
-      if (plan.status === 'blocked') return stop('blocked', 'decision_required', plan.blockers);
-      const outside = plan.paths.filter(file => !allowed(task, file));
-      if (outside.length) return stop('blocked', 'scope_conflict', outside);
+      if (!(entry instanceof Command)) return finish({ ...runtime.last, ...entry });
     }
 
-    while (result.roundsUsed < limit) {
+    const state = await graph.invoke(entry, config);
+    runtime.last = state;
+    poll();
+    const kind = state.__interrupt__?.[0]?.value;
+    if (kind) {
+      const current = inspectWorkspace(task);
       poll();
-      inspect();
-      if (expected !== digest(current)) return stop('blocked', 'workspace_changed', feedback);
-      const request = workerRequest(task, plan, feedback, result.sessionId);
-      poll();
-      result.roundsUsed++;
-      enter('execute');
-      const { code, result: response } = await worker(request, { threadId, turnId, signal, stderr });
-      poll();
-      const { sessionId, outcome, errors = [], deniedActions = [], error, usage, exitCode, abortedReason } = response;
-      result.usage.gemini.push({ round: result.roundsUsed, usage: usage ?? null });
-      result.worker = { code, exitCode, outcome, abortedReason, error, errors, deniedActions };
-      const failure = workerFailure(code, response);
-      if (validSession(sessionId) && !result.sessionId) result.sessionId = sessionId;
-      const outside = inspect();
-      if (!failure || failure === 'needs_review') {
-        if (!validSession(sessionId) || result.sessionId !== sessionId) return stop('failed', 'missing_or_changed_session');
-        if (outside.length) return stop('blocked', 'scope_conflict', outside);
+      if (current.expected !== state.expected || current.conflicts.length) {
+        return finish({ ...state, changedFiles: current.changedFiles,
+          ...stop('blocked', 'workspace_changed', current.conflicts) });
       }
-      if (failure) {
-        if (response.stderr) result.worker.stderr = response.stderr;
-        const reason = abortedReason || (outcome === 'completed' ? 'worker_error' : outcome) || 'worker_error';
-        return stop(failure, reason, [error, ...errors, ...deniedActions, ...outside].filter(Boolean));
+      let guardRun = null;
+      if (state.roundsUsed && guard?.enabled()) {
+        const latest = guard.state()?.last;
+        if (latest?.workflow !== process.pid || latest.sessionId !== state.sessionId) {
+          return finish({ ...state, ...stop('blocked', 'superseded_write') });
+        }
+        guardRun = latest.id;
       }
-      const report = parseOutput(response.structuredOutput ?? response.lastMessage, reportSchema);
-      result.checks = report.checks;
-      result.selfReview = report.selfReview;
-      const outOfScope = report.files.filter(file => !allowed(task, file));
-      if (outOfScope.length) return stop('blocked', 'scope_conflict', outOfScope);
-      progress({ stage: 'checks', round: result.roundsUsed, files: result.changedFiles.length,
-        checks: report.checks.length, failed: report.checks.filter(c => c.exitCode !== 0).length });
+      ticket = await savePause(saver, config, kind, {
+        workflowId, task: state.task, threadId, turnId, guardRun, directory: options.directory
+      });
       poll();
-      if (report.blockers.length) return stop('blocked', 'decision_required', report.blockers);
-
-      expected = digest(current);
-      enter('review');
-      codex ??= await createCodex();
-      const review = await askCodex(codex, 'review', {
-        task, round: result.roundsUsed, report, previousFindings: feedback, changedFiles: result.changedFiles
-      }, signal, result.usage.sdk);
-      poll();
-      inspect();
-      if (expected !== digest(current)) return stop('blocked', 'workspace_changed', feedback);
-      result.evidence = review.evidence;
-      if (review.status === 'blocked') return stop('blocked', 'decision_required', review.blockers);
-      if (review.status === 'pass') {
-        const gaps = evidenceGaps(task, report, review, result.changedFiles);
-        if (gaps.length) return stop('blocked', 'incomplete_evidence', gaps);
-        return stop('ready_for_acceptance', 'review_passed');
+      if (guardRun && kind === 'acceptance') {
+        try { guard.markReviewed(state.sessionId); }
+        catch (error) {
+          consume(ticket, options.directory);
+          ticket = undefined;
+          return finish({ ...state, ...stop('blocked', error.message) });
+        }
       }
-      feedback = review.findings;
-      progress({ stage: 'rework', round: result.roundsUsed, findings: feedback.length });
-      // Give IPC cancellation queued during a synchronous Git inspection a turn.
-      await new Promise(resolve => setImmediate(resolve));
     }
-    return stop('blocked', 'round_limit', feedback);
+    return finish(state);
   } catch (error) {
-    if (task) {
-      try { inspect(); } catch (failure) { result.inspectionError = failure.message; }
+    // LangGraph may reject on abort while an adapter still owns a process.
+    await runtime.active?.catch(() => {});
+    if (ticket) { consume(ticket, options.directory); ticket = undefined; }
+    check?.();
+    const failure = signal.aborted ? stop('cancelled', 'user_interrupt') :
+      stop(capacity.test(error.message) ? 'model_at_capacity' : 'failed', error.message, runtime.last.feedback);
+    const state = { ...runtime.last, ...failure };
+    if (runtime.task) {
+      try { state.changedFiles = inspectWorkspace(runtime.task).changedFiles; }
+      catch (cause) { state.unresolved = [...(state.unresolved ?? []), cause.message]; }
     }
-    return stop(capacity.test(error.message) ? 'model_at_capacity' : 'failed', error.message, feedback);
+    return finish(state);
   }
 }
 
 if (isMainEntry(import.meta.url)) {
+  // Keep local task data out of inherited LangChain/LangSmith tracing. These
+  // changes live only in this dedicated child process.
+  for (const key of ['LANGCHAIN_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING', 'LANGSMITH_TRACING_V2']) {
+    delete process.env[key];
+  }
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once('SIGINT', cancel);
@@ -215,31 +156,16 @@ if (isMainEntry(import.meta.url)) {
     process.stdin.setEncoding('utf8');
     for await (const chunk of process.stdin) raw += chunk;
     const result = await runWorkflow(JSON.parse(raw), {
-      threadId: args[1], turnId: args[2], check: turn.check, signal: controller.signal, consumeCheckpoint: consume
+      threadId: args[1], turnId: args[2], check: turn.check, signal: controller.signal, guard: turn.guard
     });
     const guardActive = turn.guard.enabled();
     if (guardActive && result.status === 'cancelled') turn.guard.hook('Interrupt');
-    if (guardActive && result.status === 'ready_for_acceptance') {
-      try { turn.guard.markReviewed(result.sessionId); }
-      catch (error) {
-        result.status = 'blocked';
-        result.reason = error.message;
-        delete result.continuation;
-      }
-    }
-    if (result.continuation) {
-      try { fs.writeFileSync(checkpointFile(result.continuation.checkpoint), '', { mode: 0o600 }); }
-      catch (error) {
-        delete result.continuation;
-        result.continuationError = error.message;
-      }
-    }
     const output = JSON.stringify({ ...result, guardActive }) + '\n';
     if (result.status === 'cancelled') {
       // Exit closes the last kill-on-close Job handle even if inherited pipes remain open.
       process.stdout.write(output, () => process.exit(1));
     } else process.stdout.write(output);
-    if (result.status !== 'ready_for_acceptance') process.exitCode = 1;
+    if (!['ready_for_acceptance', 'accepted'].includes(result.status)) process.exitCode = 1;
   } catch (error) {
     console.log(JSON.stringify({ stage: 'input', status: 'failed', reason: error.message, roundsUsed: 0 }));
     process.exitCode = 1;

@@ -90,21 +90,32 @@ test('desktop acceptance is tied to the latest actual write and fresh review, wi
     const disabled = run(task);
     assert.equal(disabled.status, 'ready_for_acceptance', JSON.stringify(disabled));
     assert.equal(disabled.guardActive, false);
+    const close = result => ({ ...task, resume: { ...result.pause, action: 'accept',
+      diff: evidence.diff, checks: evidence.checks } });
+    assert.equal(run(close(disabled)).status, 'accepted');
     assert.deepEqual(hook('Stop'), {});
     fs.unlinkSync(path.join(cwd, 'hello.txt'));
     hook('UserPromptSubmit');
+    const guarded = run(task);
+    assert.deepEqual(accept(evidence), { accepted: true });
+    assert.equal(run(close(guarded)).status, 'accepted');
+    fs.unlinkSync(path.join(cwd, 'hello.txt'));
     const first = run(task);
     assert.equal(first.status, 'ready_for_acceptance', JSON.stringify(first));
     assert.equal(first.guardActive, true);
     assert.equal(hook('Stop').decision, 'block');
     assert.deepEqual(hook('Stop', { stop_hook_active: true }), {});
+    assert.equal(run(close(first)).reason, 'desktop_acceptance_required');
     assert.ok(accept({ ...evidence, sessionId: 'another' }).error);
     assert.ok(accept({ ...evidence, checks: 'ok' }).error);
     assert.deepEqual(accept(evidence), { accepted: true });
+    assert.equal(run({ ...task, resume: { ...close(first).resume, diff: 'a different diff' } }).reason,
+      'desktop_acceptance_required');
     assert.deepEqual(hook('Stop'), {});
 
     const second = run({ ...task, resume: { ...first.continuation, feedback } });
     assert.equal(second.status, 'ready_for_acceptance', JSON.stringify(second));
+    assert.equal(second.workflowId, first.workflowId);
     assert.equal(second.roundsUsed, 2);
     assert.equal(fs.readFileSync(path.join(cwd, 'hello.txt'), 'utf8'), 'Hello again');
     assert.equal(hook('Stop').decision, 'block');
@@ -125,10 +136,14 @@ test('desktop acceptance is tied to the latest actual write and fresh review, wi
     const denied = run({ ...task, baseline: snapshot(cwd), allowedPaths: ['new.txt'] }, { DENIED: '1' });
     assert.equal(denied.reason, 'scope_conflict');
     fs.unlinkSync(path.join(cwd, 'hello.txt'));
-    assert.equal(run(task, { DENIED: '1' }).status, 'needs_review');
+    const rejected = run(task, { DENIED: '1' });
+    assert.equal(rejected.status, 'needs_review');
     assert.ok(accept(evidence).error);
     assert.equal(hook('Stop').decision, 'block');
     hook('Interrupt');
+    const later = invoke(workflow, { ...task, resume: { ...rejected.continuation, feedback } }, mock,
+      ['--codex-turn', threadId, randomUUID()]);
+    assert.equal(later.status, 'cancelled');
     assert.deepEqual(hook('Stop'), {});
     assert.ok(accept(evidence).error);
   });

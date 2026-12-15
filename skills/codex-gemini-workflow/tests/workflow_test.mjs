@@ -14,6 +14,12 @@ import { allowed } from '../scripts/workspace.mjs';
 import { alive, cancelled, started, until, windows, workerFixture } from '../../../tests/windows-worker-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/workflow.mjs', import.meta.url));
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow pauses '));
+test.after(() => {
+  assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+const appThread = randomUUID();
 const finding = { location: 'src/file.txt:1', problem: 'empty input loses a key', expected: 'preserve it', verify: 'node test.mjs' };
 const blocker = { question: 'Which public API?', reason: 'incompatible signatures', impact: 'clients' };
 const plan = { status: 'ready', paths: ['src/file.txt'], steps: ['retain empty keys'], blockers: [] };
@@ -48,10 +54,10 @@ function project(t) {
   return { cwd, task, write, git };
 }
 
-function mock({ reviews = [pass], planning = plan, execute, onRun, onProgress } = {}) {
+function mock({ reviews = [pass], planning = plan, execute, onRun, onProgress, threadId = appThread } = {}) {
   const calls = [], contexts = [], requests = [], events = [];
   let threads = 0;
-  const ids = { threadId: randomUUID(), turnId: randomUUID() };
+  const ids = { threadId, turnId: randomUUID() };
   const codex = {
     startThread(options) {
       const id = 'sdk-' + ++threads;
@@ -82,7 +88,7 @@ function mock({ reviews = [pass], planning = plan, execute, onRun, onProgress } 
     assert.equal(request.progress, true);
     return await execute?.(request, opts.signal) ?? { code: 0, result: completed };
   }
-  return { ...ids, codex, worker, calls, contexts, requests, events,
+  return { ...ids, directory, codex, worker, calls, contexts, requests, events,
     progress(event) { events.push(event); onProgress?.(event); } };
 }
 
@@ -191,6 +197,19 @@ test('SDK capacity, invalid JSON and nested invocations fail closed', async t =>
     assert.equal(result.status, 1);
     assert.match(result.stdout, /Nested workflow|cannot delegate/);
   }
+  const previous = process.env.CODEX_GEMINI_CHILD;
+  try {
+    process.env.CODEX_GEMINI_CHILD = 'sdk';
+    const nested = mock();
+    assert.match((await runWorkflow(task, nested)).reason, /Nested workflow/);
+    assert.deepEqual(nested.calls, []);
+    assert.throws(() => runGemini({}, {}), /cannot delegate/);
+    const internal = await import('../../gemini-worker/scripts/run-gemini.mjs');
+    await assert.rejects(internal.runGemini({ dryRun: true }, {}), /cannot delegate/);
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_GEMINI_CHILD;
+    else process.env.CODEX_GEMINI_CHILD = previous;
+  }
 });
 
 test('a denied reply cannot switch sessions or reuse a missing session during repair', async t => {
@@ -247,6 +266,20 @@ test('worker transport, non-clean outcomes, capacity and missing IDs never start
   assert.deepEqual(failure.changedFiles, ['src/file.txt']);
 });
 
+test('a failed repair never reports the previous checks or opens another checkpoint', async t => {
+  const { task } = project(t);
+  const deps = mock({ reviews: [rework], execute(request) {
+    if (request.mode === 'resume') return { code: 0, result: { ...completed, structuredOutput: { files: [] } } };
+  } });
+  const result = await runWorkflow(task, deps);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.roundsUsed, 2);
+  assert.deepEqual(result.checks, []);
+  assert.equal(result.selfReview, undefined);
+  assert.equal(result.pause, undefined);
+  assert.deepEqual(deps.calls, ['plan', 'execute', 'review', 'resume']);
+});
+
 test('incomplete evidence, disagreement with the worktree or a failed verification cannot pass', async t => {
   const { task, write } = project(t);
   for (const [review, checks, reason] of [
@@ -288,6 +321,199 @@ test('cancellation wins over late success in planning, writing, review and betwe
     assert.deepEqual(deps.calls, expected);
     assert.equal(result.continuation, undefined);
   }
+});
+
+const acceptance = { action: 'accept', diff: 'Inspected src/file.txt against the baseline',
+  checks: 'node test.mjs passed with the empty key fixture' };
+
+test('desktop decisions resume the interrupted stage, retaining the original authorization and session', async t => {
+  const { task } = project(t);
+  const decisions = ['Keep the public signature'];
+  for (const stage of ['plan', 'inspect', 'review']) {
+    const deps = mock({
+      planning: stage === 'plan' ? { ...plan, status: 'blocked', blockers: [blocker] } : plan,
+      reviews: [{ ...pass, status: 'blocked', blockers: [blocker] }],
+      execute: stage === 'inspect' ? () => ({ code: 0, result: { ...completed,
+        structuredOutput: { ...report, blockers: [blocker] } } }) : undefined
+    });
+    const paused = await runWorkflow(task, deps);
+    assert.equal(paused.stage, stage);
+    assert.equal(paused.reason, 'decision_required');
+    assert.deepEqual(paused.unresolved, [blocker]);
+    assert.equal(paused.pause.roundsUsed, stage === 'plan' ? 0 : 1);
+    const next = mock();
+    const resume = { ...paused.pause, action: 'decide', decisions };
+    for (const invalid of [{ ...paused.pause, ...acceptance }, { ...paused.pause, feedback: [finding] }]) {
+      assert.equal((await runWorkflow({ ...task, resume: invalid }, next)).status, 'blocked');
+    }
+    if (stage !== 'plan') {
+      assert.equal((await runWorkflow({ ...task, resume }, next)).reason, 'feedback_required');
+      resume.feedback = [finding];
+    }
+    assert.deepEqual(next.calls, []);
+    const second = await runWorkflow({ ...task, resume }, next);
+    assert.equal(second.status, 'ready_for_acceptance', JSON.stringify(second));
+    assert.equal(second.workflowId, paused.workflowId);
+    assert.equal(second.roundsUsed, paused.roundsUsed + 1);
+    assert.deepEqual(next.calls, stage === 'plan' ? ['plan', 'execute', 'review'] : ['resume', 'review']);
+    assert.ok(next.requests[0].prompt.includes(decisions[0]));
+    assert.deepEqual(next.contexts.at(-1).task.decisions, decisions);
+    const final = await runWorkflow({ ...task, decisions, resume: { ...second.pause, ...acceptance } }, next);
+    assert.equal(final.status, 'accepted');
+    assert.equal(final.continuation, undefined);
+    assert.equal(next.requests.length, 1);
+  }
+});
+
+test('pause contains no task, source, prompts, model output, usage or desktop evidence', async t => {
+  const { task, write } = project(t);
+  const secret = 'private-' + randomUUID();
+  const deps = mock({ execute() {
+    write('src/file.txt', secret);
+    return { code: 0, result: { ...completed, stderr: secret, usage: { debug: secret },
+      structuredOutput: { ...report, selfReview: secret } } };
+  } });
+  const result = await runWorkflow({ ...task, goal: secret }, deps);
+  const raw = fs.readFileSync(path.join(directory, result.pause.checkpoint + '.json'), 'utf8');
+  for (const value of [secret, 'user.txt', 'file.txt', task.cwd, 'keep keys', plan.steps[0], 'sdk-1', appThread]) {
+    assert.ok(!raw.includes(value), value);
+  }
+  assert.ok(raw.length < 8192);
+  assert.notEqual(result.workflowId, deps.threadId);
+  assert.notEqual(result.workflowId, deps.turnId);
+  assert.notEqual(result.workflowId, result.sessionId);
+  assert.deepEqual(deps.events.filter(event => !event.status).map(event => event.stage),
+    ['workflow', 'baseline', 'plan', 'execute', 'inspect', 'checks', 'review', 'verify']);
+});
+
+test('a denied write needs explicit feedback, and a pause cannot be reused across App threads or workspace drift', async t => {
+  const { task, write } = project(t);
+  const first = await runWorkflow(task, mock({ execute: () => ({ code: 0, result: { ...completed,
+    outcome: 'needs_review', deniedActions: ['test'] } }) }));
+  assert.equal(first.status, 'needs_review');
+  const resume = { ...first.continuation, feedback: [finding] };
+  const different = mock({ threadId: randomUUID() });
+  assert.equal((await runWorkflow({ ...task, resume }, different)).reason, 'stale_continuation');
+  assert.deepEqual(different.calls, []);
+  const next = mock();
+  for (const change of [{ goal: 'another' }, { allowedPaths: ['.'] }, { excludedPaths: [] }, { authorized: false }]) {
+    assert.notEqual((await runWorkflow({ ...task, ...change, resume }, next)).status, 'ready_for_acceptance');
+  }
+  assert.equal((await runWorkflow({ ...task, resume: { ...first.pause, ...acceptance } }, next)).status, 'blocked');
+  write('src/file.txt', 'other work');
+  assert.equal((await runWorkflow({ ...task, resume }, next)).reason, 'stale_continuation');
+  assert.deepEqual(next.calls, []);
+  write('src/file.txt', 'original');
+  const second = await runWorkflow({ ...task, resume }, next);
+  assert.equal(second.roundsUsed, 2);
+  assert.deepEqual(next.calls, ['resume', 'review']);
+});
+
+test('only one competing desktop command consumes a pause even with identical workspace bytes', async t => {
+  const { task } = project(t);
+  const first = await runWorkflow(task, mock());
+  const resume = { ...first.continuation, feedback: [finding] };
+  const contenders = [mock(), mock()];
+  const results = await Promise.all(contenders.map(deps => runWorkflow({ ...task, resume }, deps)));
+  assert.deepEqual(results.map(r => r.reason).sort(), ['review_passed', 'stale_continuation']);
+  assert.equal(contenders.flatMap(deps => deps.requests).length, 1);
+});
+
+test('a late workspace change or an in-repository checkpoint cannot be handed off for acceptance', async t => {
+  const { task, write } = project(t);
+  const inside = path.join(task.cwd, 'checkpoints');
+  const invalid = await runWorkflow(task, { ...mock(), directory: inside });
+  assert.equal(invalid.status, 'failed');
+  assert.match(invalid.reason, /outside the Git workspace/);
+  assert.equal(fs.existsSync(inside), false);
+  const alias = path.join(directory, 'linked-' + randomUUID());
+  fs.symlinkSync(task.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    const linked = await runWorkflow(task, { ...mock(), directory: path.join(alias, 'checkpoints') });
+    assert.match(linked.reason, /outside the Git workspace/);
+    assert.equal(fs.existsSync(inside), false);
+  } finally { fs.unlinkSync(alias); }
+  const late = await runWorkflow(task, mock({ onProgress(event) {
+    if (event.stage === 'verify') write('user.txt', 'external change');
+  } }));
+  assert.equal(late.reason, 'workspace_changed');
+  assert.deepEqual(late.changedFiles, ['user.txt']);
+  assert.equal(late.pause, undefined);
+});
+
+test('fifth-round acceptance can be closed without a sixth write or another review', async t => {
+  const { task } = project(t);
+  const first = await runWorkflow(task, mock({ reviews: [...Array(4).fill(rework), pass] }));
+  const deps = mock();
+  assert.equal(first.continuation, undefined);
+  const resume = { ...first.pause, feedback: [finding] };
+  const denied = await runWorkflow({ ...task, resume }, deps);
+  assert.equal(denied.reason, 'round_limit');
+  const accepted = await runWorkflow({ ...task, resume: { ...first.pause, ...acceptance } }, deps);
+  assert.equal(accepted.status, 'accepted');
+  assert.equal(accepted.roundsUsed, 5);
+  assert.equal((await runWorkflow({ ...task, resume }, deps)).reason, 'stale_continuation');
+  assert.deepEqual(deps.calls, []);
+});
+
+test('cancelling a pause consumes it and prevents all future work', async t => {
+  const { task } = project(t);
+  const first = await runWorkflow(task, mock());
+  const deps = mock();
+  const stopped = await runWorkflow({ ...task, resume: { ...first.pause, action: 'cancel' } }, deps);
+  assert.equal(stopped.status, 'cancelled');
+  assert.equal(stopped.abortedReason, 'user_interrupt');
+  assert.equal(stopped.pause, undefined);
+  const replay = await runWorkflow({ ...task, resume: { ...first.pause, feedback: [finding] } }, deps);
+  assert.equal(replay.reason, 'stale_continuation');
+  assert.deepEqual(deps.calls, []);
+});
+
+test('cross-process resume never replays an uncertain write even if Git saw no change', async t => {
+  const { task } = project(t);
+  const first = await runWorkflow(task, mock());
+  const request = { ...task, resume: { ...first.continuation, feedback: [finding] } };
+  const calls = path.join(directory, 'dispatch-' + randomUUID());
+  const fixture = [
+    "import fs from 'node:fs';",
+    "import { runWorkflow } from " + JSON.stringify(pathToFileURL(cli).href) + ";",
+    "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const result = await runWorkflow(input, {",
+    "  threadId: " + JSON.stringify(appThread) + ", turnId: " + JSON.stringify(randomUUID()) + ",",
+    "  directory: " + JSON.stringify(directory) + ", codex: { startThread() { process.exit(8); } },",
+    "  worker(request) { fs.appendFileSync(" + JSON.stringify(calls) + ", request.mode); process.exit(9); }",
+    "});",
+    "console.log(JSON.stringify(result));"
+  ].join('\n');
+  const run = () => spawnSync(process.execPath, ['--input-type=module', '--eval', fixture], {
+    cwd: task.cwd, input: JSON.stringify(request), windowsHide: true, encoding: 'utf8'
+  });
+  const crashed = run();
+  assert.equal(crashed.status, 9, crashed.stderr);
+  const replay = run();
+  assert.equal(JSON.parse(replay.stdout).reason, 'stale_continuation');
+  assert.equal(fs.readFileSync(calls, 'utf8'), 'resume');
+});
+
+test('cancellation during inspection and verification discards success and awaits worker cleanup', async t => {
+  const { task } = project(t);
+  for (const stage of ['baseline', 'inspect', 'checks', 'verify']) {
+    const controller = new AbortController();
+    const deps = mock({ onProgress(event) { if (event.stage === stage) controller.abort(); } });
+    const result = await runWorkflow(task, { ...deps, signal: controller.signal });
+    assert.equal(result.status, 'cancelled');
+    assert.equal(result.pause, undefined);
+    assert.equal(deps.calls.includes('review'), stage === 'verify');
+  }
+  let closed = false;
+  const controller = new AbortController();
+  const deps = mock({ async execute() {
+    controller.abort();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    closed = true;
+  } });
+  assert.equal((await runWorkflow(task, { ...deps, signal: controller.signal })).status, 'cancelled');
+  assert.ok(closed);
 });
 
 test('worker bridge passes desktop IDs only as arguments, streams progress and distinguishes exit status', async t => {

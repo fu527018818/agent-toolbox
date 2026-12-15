@@ -1,4 +1,4 @@
-import { planSchema, reviewSchema, parseOutput } from './contracts.mjs';
+import { planSchema, reviewSchema, outputSchema, parseOutput } from './contracts.mjs';
 
 export async function createCodex() {
   const { Codex } = await import('@openai/codex-sdk');
@@ -31,7 +31,7 @@ export async function askCodex(client, stage, context, signal, usage) {
   const thread = client.startThread({
     workingDirectory: context.task.cwd, sandboxMode: 'read-only', approvalPolicy: 'never', webSearchMode: 'disabled'
   });
-  const outputSchema = stage === 'plan' ? planSchema : reviewSchema;
+  const schema = stage === 'plan' ? planSchema : reviewSchema;
   const prompt = [...rules, prompts[stage], JSON.stringify(context)].join('\n');
   // An SDK descendant can keep stdout open after the CLI received abort.
   // Let normal SDK cleanup finish first, then let the dedicated job owner exit.
@@ -41,14 +41,14 @@ export async function askCodex(client, stage, context, signal, usage) {
   signal.addEventListener('abort', abort, { once: true });
   let result;
   try {
-    result = await Promise.race([thread.run(prompt, { outputSchema, signal }), cancelled]);
+    result = await Promise.race([thread.run(prompt, { outputSchema: outputSchema(schema), signal }), cancelled]);
   } finally {
     signal.removeEventListener('abort', abort);
     clearTimeout(timer);
     usage.push({ stage, threadId: thread.id ?? null, usage: result?.usage ?? null });
   }
   signal.throwIfAborted();
-  const data = parseOutput(result.finalResponse, outputSchema);
+  const data = parseOutput(result.finalResponse, schema);
   if ((data.status === 'blocked') !== Boolean(data.blockers.length)) throw new Error('Inconsistent SDK blockers.');
   if (data.status === 'ready' && (!data.steps.length || !data.paths.length)) throw new Error('Missing plan steps or paths.');
   if (stage === 'review' && (data.status === 'rework') !== Boolean(data.findings.length)) {

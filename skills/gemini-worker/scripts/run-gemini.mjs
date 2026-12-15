@@ -8,6 +8,7 @@ export * from '../../../shared/worker/prompt.mjs';
 export * from './gemini-adapter.mjs';
 
 export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } = {}) {
+  if (['sdk', 'agy'].includes(process.env.CODEX_GEMINI_CHILD)) throw new Error('Workflow children cannot delegate.');
   return runWorker(geminiAdapter, options, env, { spawnFn, bindTurn });
 }
 

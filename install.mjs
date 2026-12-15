@@ -58,28 +58,41 @@ async function installWorkerDependencies() {
 
 async function installWorkflowDependencies() {
   const root = path.join(sources, 'codex-gemini-workflow');
-  const modules = path.join(root, 'node_modules', '@openai');
-  const version = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')).dependencies['@openai/codex-sdk'];
-  const native = 'codex-win32-' + process.arch;
+  const modules = path.join(root, 'node_modules');
+  const { dependencies } = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  const { packages } = JSON.parse(await fs.readFile(path.join(root, 'package-lock.json'), 'utf8'));
+  const native = '@openai/codex-win32-' + process.arch;
   const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
   async function installed() {
     try {
-      for (const name of ['codex-sdk', 'codex', native]) {
-        const manifest = JSON.parse(await fs.readFile(path.join(modules, name, 'package.json'), 'utf8'));
-        if (manifest.version !== (name === native ? version + '-win32-' + process.arch : version)) return false;
+      for (const [dir, pinned] of Object.entries(packages)) {
+        if (!dir || (pinned.optional && dir !== 'node_modules/' + native)) continue;
+        const manifest = JSON.parse(await fs.readFile(path.join(root, dir, 'package.json'), 'utf8'));
+        const name = dir.split('node_modules/').at(-1);
+        if (manifest.name !== (pinned.name ?? name) || manifest.version !== pinned.version ||
+            (dependencies[name] && manifest.version !== dependencies[name])) return false;
       }
-      for (const file of ['codex-sdk/dist/index.js', `${native}/vendor/${triple}/bin/codex.exe`,
+      for (const file of ['@openai/codex-sdk/dist/index.js', `${native}/vendor/${triple}/bin/codex.exe`,
         `${native}/vendor/${triple}/codex-package.json`]) {
         const stat = await info(path.join(modules, file));
         if (!stat?.isFile() || !stat.size) return false;
       }
-      return true;
+      // Resolve the runtime import graph in the Skill, without starting either provider.
+      try {
+        execFileSync(process.execPath, ['--input-type=module', '--eval', [
+          "import { Codex } from '@openai/codex-sdk';",
+          "import { StateGraph, StateSchema, UntrackedValue, MemorySaver, interrupt, Command } from '@langchain/langgraph';",
+          "import { z } from 'zod';",
+          "new StateGraph(new StateSchema({ text: z.string() }));"
+        ].join('\n')], { cwd: root, windowsHide: true, stdio: 'pipe' });
+        return true;
+      } catch { return false; }
     } catch (error) {
       if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
       throw error;
     }
   }
-  await provision(root, installed, `Codex SDK ${version} (${native})`);
+  await provision(root, installed, `LangGraph ${dependencies['@langchain/langgraph']} and Codex SDK (${native})`);
 }
 
 async function provision(root, installed, label) {
