@@ -117,8 +117,9 @@ Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文�
 
 配置 Codex 端的共用停止钩子时，请按以下步骤操作。
 
-1. 将 [hooks.example.json](skills/claude-consult/hooks.example.json) 的 `Interrupt` 和 `SessionEnd` 合并到实际 Codex 配置目录的 `hooks.json`，保留其他钩子。按本机安装位置填写脚本绝对路径。旧版 `interrupt.ps1` 仍保留，若执行策略禁止运行脚本文件，请用示例中的 Node 命令替换这两项旧命令，避免重复注册。
-2. 在 Codex「设置 → Hooks」中信任这两项，并确认已启用。信任状态由本机管理，不随仓库迁移；变更定义后需重新检查。
+1. Windows PowerShell 宿主可从工具箱根目录运行 `node skills/claude-consult/scripts/interrupt.mjs --print-hooks`，取得适合本机的 [Hook 配置](skills/claude-consult/hooks.example.json)。命令使用当前 Node 和实际脚本的绝对路径，仅在 Hook 子进程中补齐 `.EXE`，保留原有扩展名和进程退出码。脚本只打印 JSON。
+2. 经授权后，将 `Interrupt` 和 `SessionEnd` 两个命令组合并到 Codex 配置目录的 `hooks.json`，替换旧的同用途命令并保留其他钩子。Node 或仓库迁移后重新生成。每个事件超时 3 秒。
+3. 在 Codex「设置 → Hooks」中重新核对信任和启用状态，新开会话验证实际触发。安装器不会替你登记或信任这两个 Hook。
 
 停止会取消当前远端运行，保留会话供继续使用。接口和恢复流程见 [停止与恢复说明](skills/claude-consult/references/usage.md#stop-interruption-and-recovery)。
 
@@ -162,6 +163,7 @@ node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-ge
 node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
 
 # 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
+node --test skills/claude-consult/tests/interrupt_test.mjs
 node skills/claude-consult/tests/local_stop_test.mjs
 ```
 

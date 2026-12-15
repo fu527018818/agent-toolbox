@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"D:\\codex\\home\\skills\\claude-consult\\scripts\\interrupt.mjs\"",
+            "command": "if (($env:PATHEXT -split ';') -notcontains '.EXE') { $env:PATHEXT = if ($env:PATHEXT) { $env:PATHEXT + ';.EXE' } else { '.EXE' } }; $global:LASTEXITCODE = $null; & 'C:\\Program Files\\nodejs\\node.exe' 'D:\\code\\agent-toolbox\\skills\\claude-consult\\scripts\\interrupt.mjs'; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE",
             "timeout": 3
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"D:\\codex\\home\\skills\\claude-consult\\scripts\\interrupt.mjs\"",
+            "command": "if (($env:PATHEXT -split ';') -notcontains '.EXE') { $env:PATHEXT = if ($env:PATHEXT) { $env:PATHEXT + ';.EXE' } else { '.EXE' } }; $global:LASTEXITCODE = $null; & 'C:\\Program Files\\nodejs\\node.exe' 'D:\\code\\agent-toolbox\\skills\\claude-consult\\scripts\\interrupt.mjs'; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE",
             "timeout": 3
           }
         ]
