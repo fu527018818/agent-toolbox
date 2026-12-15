@@ -86,6 +86,7 @@ test('desktop accepts once with evidence after an independent review, without an
   const closed = await accept();
   assert.equal(closed.status, 'accepted');
   assert.deepEqual(closed.usage, { sdk: [], gemini: [] });
+  assert.deepEqual(closed.metrics, { stages: [], agyStarts: 0, agyReuses: 0, implementationRounds: 0, reworkRounds: 0 });
   assert.equal((await accept()).reason, 'stale_continuation');
 });
 
@@ -153,6 +154,12 @@ test('both read actions and delegated writes continue through the CLI without SD
     assert.equal(again.message, 'continued', JSON.stringify(again));
     assert.equal(again.roundsUsed, 2);
     assert.equal(again.sessionId, first.sessionId);
+    for (const run of [first, again]) {
+      assert.equal(run.metrics.agyStarts, 1);
+      assert.equal(run.metrics.agyReuses, 0);
+      assert.equal(run.metrics.reworkRounds, 0);
+      assert.equal(run.metrics.stages.find(s => s.source === 'gemini').toolCalls, 1);
+    }
   }
 });
 
@@ -181,6 +188,12 @@ test('five rounds alternate a single live AGY and Worker with fresh SDK reviews,
   assert.equal(result.roundsUsed, 5);
   assert.equal(result.continuation, undefined);
   assert.deepEqual(result.usage.gemini.map(r => r.usage.total_tokens), [10, 10, 10, 10, 10]);
+  assert.equal(result.metrics.agyStarts, 1);
+  assert.equal(result.metrics.agyReuses, 4);
+  assert.equal(result.metrics.implementationRounds, 1);
+  assert.equal(result.metrics.reworkRounds, 4);
+  assert.deepEqual(result.metrics.stages.filter(s => s.source === 'gemini').map(s =>
+    [s.round, s.toolCalls, s.toolFailures, s.agyReuses]), [1, 2, 3, 4, 5].map(n => [n, 1, 0, Number(n > 1)]));
   assert.equal(result.worker.exitCode, 0);
   assert.equal(result.worker.code, 0);
   const log = records();
@@ -193,7 +206,10 @@ test('five rounds alternate a single live AGY and Worker with fresh SDK reviews,
 
 test('planning stays lazy and a desktop decision resumes in a new AGY with the original session and remaining rounds', windows, async t => {
   const { task, start, records } = fixture(t);
-  assert.equal((await start(task, { FAULT: 'plan' })).reason, 'decision_required');
+  const blocked = await start(task, { FAULT: 'plan' });
+  assert.equal(blocked.reason, 'decision_required');
+  assert.equal(blocked.metrics.agyStarts, 0);
+  assert.equal(blocked.metrics.implementationRounds, 0);
   assert.deepEqual(records(), []);
   const first = await start(task, { FAULT: 'decision' });
   assert.equal(first.reason, 'decision_required');
@@ -203,6 +219,11 @@ test('planning stays lazy and a desktop decision resumes in a new AGY with the o
   assert.equal(second.status, 'ready_for_acceptance', JSON.stringify(second));
   assert.equal(second.workflowId, first.workflowId);
   assert.equal(second.roundsUsed, 3);
+  assert.equal(second.metrics.implementationRounds, 0);
+  assert.equal(second.metrics.reworkRounds, 2);
+  assert.equal(second.metrics.agyStarts, 1);
+  assert.equal(second.metrics.agyReuses, 1);
+  assert.deepEqual(second.usage.gemini.map(s => s.round), [2, 3]);
   assert.equal(second.sessionId, first.sessionId);
   const writes = records().filter(r => r.kind === 'input');
   assert.deepEqual(writes.map(r => [r.resumed, r.seq]), [[false, 1], [true, 1], [true, 2]]);
@@ -256,6 +277,8 @@ test('uncertain writes, malformed or duplicate results, capacity and failed shut
     assert.deepEqual(result.changedFiles, ['hello.txt']);
     const writes = records().filter(r => r.kind === 'input');
     assert.equal(writes.length, followup ? 2 : 1, fault);
+    assert.equal(result.metrics.agyStarts, 1, fault);
+    assert.equal(result.metrics.agyReuses, Number(followup), fault);
     assert.equal(new Set(writes.map(r => r.agy)).size, 1);
     await reaped(writes);
   }
@@ -290,7 +313,12 @@ test('cancelling one desktop task during SDK review leaves the other task runnin
   const [other] = right.records();
   assert.ok([other.worker, other.agy, other.child].every(alive));
   b.cancel();
-  assert.equal((await b.finished).result.status, 'cancelled');
+  const second = (await b.finished).result;
+  assert.equal(second.status, 'cancelled');
+  assert.equal(first.metrics.agyStarts, 1);
+  assert.equal(first.metrics.stages.at(-1).stage, 'review');
+  assert.equal(second.metrics.agyStarts, 1);
+  assert.equal(second.metrics.stages.at(-1).stage, 'execute');
   await reaped(right.records());
 });
 
@@ -337,9 +365,9 @@ test('private IPC rejects pipelining, session, directory, settings and permissio
     child.send({ type: 'request', request: first, round: 1 });
     if (change === 'concurrent') await until(() => records().length > 0);
     else {
-      await until(() => replies.length > 0);
-      assert.equal(replies[0].type, 'result', JSON.stringify(replies[0]));
-      assert.equal(replies[0].result.exitCode, undefined);
+      await until(() => replies.some(r => r.type !== 'activity'));
+      assert.equal(replies.at(-1).type, 'result', JSON.stringify(replies));
+      assert.equal(replies.at(-1).result.exitCode, undefined);
     }
     const request = workerRequest(task, null, feedback, 'gemini-id');
     if (change === 'cwd') request.cwd = path.dirname(task.cwd);

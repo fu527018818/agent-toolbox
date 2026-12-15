@@ -40,6 +40,13 @@ if (isMainEntry(import.meta.url)) {
     await main(options => {
       validateRequest(options);
       return runGemini(options, { ...process.env, CODEX_GEMINI_CHILD: 'agy' }, {
+        spawnFn(...args) {
+          const child = spawnAgy(...args);
+          if (options.progress) child.once('spawn', () => {
+            process.stderr.write(JSON.stringify({ provider: 'gemini', agyStarts: 1, agyReuses: 0 }) + '\n');
+          });
+          return child;
+        },
         bindTurn: () => bindCodexTurn(process.argv.slice(2))
       });
     });

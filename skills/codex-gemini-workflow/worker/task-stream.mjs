@@ -105,6 +105,7 @@ export function serveTask(validateRequest) {
     child = spawnAgy(invocation.command, invocation.args, {
       cwd: invocation.cwd, env, windowsHide: true, stdio: 'pipe'
     });
+    child.once('spawn', () => send({ type: 'activity', agyStarts: 1, agyReuses: 0 }));
     child.on('error', fail);
     child.stdin.on('error', fail);
     child.once('exit', code => {
@@ -149,7 +150,8 @@ export function serveTask(validateRequest) {
         options.model || options.effort || options.dryRun || (mode === 'execute' && sessionId !== undefined) ||
         typeof prompt !== 'string' || !prompt.trim()) throw new Error('Expected a collaborative write.');
     const invocation = buildGeminiInvocation(options, env);
-    if (!child) {
+    const reuse = Boolean(child);
+    if (!reuse) {
       settings = fixed;
       session = invocation.sessionId;
       launch(invocation);
@@ -162,13 +164,15 @@ export function serveTask(validateRequest) {
     const transcript = createTranscript(consume);
     active = { invocation, transcript, started, lastActivity: started, stderr: '' };
     active.timer = setInterval(() => {
-      send({ type: 'activity', events: transcript.events, toolCalls: transcript.toolCalls,
+      send({ type: 'activity', events: transcript.events, toolCalls: transcript.toolCalls, toolFailures: transcript.toolFailures,
         elapsedMs: Date.now() - started, idleMs: Date.now() - active.lastActivity });
     }, 60000);
     // Process queued disconnects and cancellation after synchronous Windows shell probes.
     setImmediate(() => {
       binding.check();
-      if (!stopped && process.connected) child.stdin.write(invocation.stdinPayload, 'utf8');
+      if (stopped || !process.connected) return;
+      child.stdin.write(invocation.stdinPayload, 'utf8');
+      if (reuse) send({ type: 'activity', agyStarts: 0, agyReuses: 1 });
     });
   }
 

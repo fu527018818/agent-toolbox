@@ -103,6 +103,20 @@ Windows PowerShell 宿主按[共享中断配置](../../../README.md#windows-停�
 
 每次有效调用返回 `mode`、原始 `action`、`workflowId`、`status`、`stage`、`reason`、`roundsUsed`、`sessionId`、`changedFiles`、`checks`、`evidence`、`unresolved`、本次耗时和本次进程分开的 `usage.sdk`、`usage.gemini`。首次执行算第 1 轮。协作模式的第 5 轮仍审查，只有 SDK 确认通过且证据完整才进入桌面验收。
 
+### 运行统计
+
+`run.finished` 中的 `result.durationMs` 是工作流进程内总耗时。`result.metrics` 和 `result.usage` 只覆盖这次启动。跨进程比较时按 `workflowId` 归组，分别保存每次返回的统计，不要把累计的 `roundsUsed` 相加。
+
+| 字段 | 口径 |
+| --- | --- |
+| `metrics.stages[]` | 按执行顺序给出 `stage`、`source`、`round`、`elapsedMs`。规划为第 0 轮。耗时包含本节点的准备、等待和检查。进程启动、关闭及暂停交接等开销可能不在节点内。 |
+| `toolCalls`、`toolFailures` | 模型阶段按 SDK 工具项 ID 或 Gemini 步骤序号去重。失败指观察到工具错误、失败状态或命令非零退出。一次工具调用可能执行多条命令，不能据此推算模型请求数。 |
+| `metrics.implementationRounds`、`metrics.reworkRounds` | 本次实际派发的协作首轮和后续轮数。预检阻塞不计入。委托模式两项均为 0。 |
+| `metrics.agyStarts`、`metrics.agyReuses` | AGY 进程成功启动次数、向同一进程追加请求次数。暂停后用原会话启动新进程计为启动。 |
+| `usage.sdk[]`、`usage.gemini[]` | 按轮次对应规划、审查或执行阶段。保留提供方报告的输入、缓存读写、输出、推理或思考及总量字段。不要把缓存或推理数再次加进总量。 |
+
+中断或失败时只保留已观测数据。缺失字段或 `null` 表示不可用。心跳提供累计快照，不要累加。统计中不含工具参数、命令正文、对话或源码，不写入续接凭据。
+
 ### 全权委托的结果与追问
 
 `completed` 只表示 Gemini 报告完成且程序检查通过。标明来源，如实转达 `message` 和 `checks`。遇到 `blocked/decision_required` 原样转达 `questions`。`needs_review` 转达异常和拒绝项，核实是否还能继续，不自动重试。委托不签收，不自动返工，每次明确的追问或回复仅执行一次。成功结果可带 `continuation` 供用户继续，不需要额外关闭流程。

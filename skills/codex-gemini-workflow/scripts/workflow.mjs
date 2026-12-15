@@ -4,7 +4,7 @@ import { Command, MemorySaver } from '@langchain/langgraph';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { bindCodexTurn, interruptMarker } from './codex-turn.mjs';
 import { consume, readPause, reserveWorkspace, restorePause, savePause } from './checkpoints.mjs';
-import { eventStream, expectsCleanExit, terminalType } from './events.mjs';
+import { eventStream, expectsCleanExit, summarizeStages, terminalType } from './events.mjs';
 import { limit, parseRequest } from './contracts.mjs';
 import { isCapacityError } from './provider-status.mjs';
 import { createGeminiTask } from './worker-client.mjs';
@@ -61,7 +61,7 @@ export async function runWorkflow(input, options = {}) {
   const failureSignal = new AbortController();
   const signal = AbortSignal.any([userSignal, failureSignal.signal]);
   const poll = () => { check?.(); signal.throwIfAborted(); };
-  const runtime = { ...options, poll, last: initial(), gemini: null };
+  const runtime = { ...options, poll, last: initial(), gemini: null, stages: [] };
   let ticket, workerExit;
   function finish(state, { rescan = state.status === 'cancelled' } = {}) {
     runtime.workflowId ??= randomUUID();
@@ -73,6 +73,7 @@ export async function runWorkflow(input, options = {}) {
       catch (cause) { result.unresolved = [...result.unresolved, cause.message]; }
     }
     result.durationMs = Date.now() - start;
+    result.metrics = summarizeStages(runtime.stages, result.mode);
     if (ticket) {
       if (state.status !== 'completed') result.pause = ticket;
       if (result.mode === 'delegate' || state.roundsUsed < limit) result.continuation = ticket;

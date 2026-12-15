@@ -57,7 +57,8 @@ function execute(adapter, invocation, env, spawnFn, progress) {
     const timer = progress && setInterval(() => {
       const now = Date.now();
       process.stderr.write(JSON.stringify({
-        provider: adapter.provider, mode: invocation.mode, events: transcript.events, toolCalls: transcript.toolCalls,
+        provider: adapter.provider, mode: invocation.mode, events: transcript.events,
+        toolCalls: transcript.toolCalls, toolFailures: transcript.toolFailures,
         elapsedMs: now - started, idleMs: now - lastActivity
       }) + '\n');
     }, 60000);

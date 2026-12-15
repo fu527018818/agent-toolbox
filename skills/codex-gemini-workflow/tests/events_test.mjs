@@ -16,8 +16,8 @@ function fixture() {
   const run = observe(child);
   const line = event => child.stderr.write(JSON.stringify(event) + '\n');
   const emit = eventStream('id', line);
-  function close(status = 'completed', code = 0, reason) {
-    if (status) child.stdout.write(JSON.stringify({ status, reason, roundsUsed: 1, stage: 'inspect', workflowId: 'id' }));
+  function close(status = 'completed', code = 0, reason, extra = {}) {
+    if (status) child.stdout.write(JSON.stringify({ status, reason, roundsUsed: 1, stage: 'inspect', workflowId: 'id', ...extra }));
     child.exitCode = code;
     child.emit('exit', code);
     child.emit('close', code);
@@ -99,9 +99,14 @@ test('desktop cancellation is idempotent and suppresses late progress and succes
   run.cancel();
   run.cancel();
   emit('stage_started', 'review', 1, {}, 'codex-sdk');
-  close();
+  const metrics = { agyStarts: 1, agyReuses: 0 };
+  close('completed', 0, undefined, { metrics, continuation: { checkpoint: 'late' }, message: 'late' });
   assert.equal((await waiting).type, 'cancelled');
-  assert.equal((await run.finished).result.status, 'cancelled');
+  const { result } = await run.finished;
+  assert.equal(result.status, 'cancelled');
+  assert.deepEqual(result.metrics, metrics);
+  assert.equal(result.continuation, undefined);
+  assert.equal(result.message, undefined);
   assert.equal(await run.waitForEvent(), null);
   run.cancel();
   assert.deepEqual(sent, ['cancel']);

@@ -69,7 +69,11 @@ flowchart TD
 
 **桌面端 → 脚本**　`mode` 指定 `delegate` 或 `collaborate`。`action` 为 `analyze`、`review`、`execute` 或 `resume`。只读委托只需绝对工作目录和用户目标，还可指定点评对象。写入必需 `authorized: true`、原始基线和非空允许范围。协作还需已定决策、排除项、验收条件和验证命令。桌面端启动器从当前请求元数据取得真实的 `thread_id`、`turn_id`，通过参数传给脚本。脚本子进程不能假设自己能访问桌面端的 `nodeRepl` 对象。
 
-**脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。通过 [thread.runStreamed](https://github.com/openai/codex/blob/main/sdk/typescript/src/thread.ts) 传入 `outputSchema` 和 `signal`，消费真实活动，要求完整的 `turn.completed` 和最终结构化消息。仅无流式方法的适配器沿用 `run()`，流式异常不回退重发。每次审查都开新会话，明确传入原始任务、验收标准、工作区基线、当轮结果和上轮未解决的问题。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
+**脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。通过 [thread.runStreamed](https://github.com/openai/codex/blob/main/sdk/typescript/src/thread.ts) 传入 `outputSchema` 和 `signal`，消费真实活动，要求完整的 `turn.completed` 和最终结构化消息。仅无流式方法的适配器沿用 `run()`，流式异常不回退重发。每次审查都开新会话。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
+
+规划和审查只接收目标、工作目录、既定决策、授权与排除路径、验收条件、检查命令、受保护文件的路径和原状态，以及派发前已通过的工作区检查。审查还接收轮次、Git 检出的累计变更、Gemini 报告的文件、自审和测试结果、上轮具体缺陷。完整 Git 基线和文件哈希留在工作流内。派发时的结论只覆盖当时的状态，审查后和暂停交接前仍需重新核对。
+
+Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真实 Git 根目录后，只在 SDK 子进程和它的工具环境中追加该根目录的 [Git 命令作用域配置](https://git-scm.com/docs/git-config) `safe.directory`。不使用通配符，不更改用户或仓库配置，不扩大写入权限。已有配置项留在环境中，仅新增的键值经 [Codex 的 shell 环境设置](https://developers.openai.com/codex/config-reference/) 传给工具。宿主若限制变量继承，应按实际错误排查。
 
 **脚本 → Gemini**　工作流从本技能的 `worker/` 目录解析 Worker 真实路径。单次委托使用 stdin/stdout JSON，协作使用本次进程树私有的 Node IPC。桌面端仍通过 stdin 提交任务、stdout 取得最终结果、stderr 接收进度。工作流生成请求时检查授权范围，Worker 收到请求时核对实际读写参数。Skill Gate 继续在工具执行时生效。
 
@@ -96,9 +100,9 @@ flowchart TD
 协作采用 Evaluator-Optimizer 模式。每个任务先做一次基线检查和规划。每轮包含一次 Gemini 写入请求和随后的独立审查。返工从第 3 步继续。
 
 1. **记录起点。** 桌面端检查项目规则、Git 状态、暂存及未暂存差异和未跟踪文件。在当前任务中保留区分已有改动与本任务改动所需的最少基线，随任务传给脚本。若同一文件的修改无法可靠区分，先确认范围，保护原有工作。
-2. **规划。** SDK 返回 `ready` 和可执行步骤，或 `blocked` 和待决问题。涉及未授权的架构、公开 API、依赖或范围变动时，先交回桌面端决策。只有已明确授权且计划在范围内才进入写入。
+2. **规划。** SDK 只读查看相关规则和目标代码，得到步骤、具体路径与关键风险后返回 `ready`。不重新论证已有决策，不预写实现或做大规模枚举。深入调查、业务代码、测试及修复由 Gemini 完成。遇到待决问题返回 `blocked`。涉及未授权的架构、公开 API、依赖或范围变动时，先交回桌面端决策。只有已明确授权且计划在范围内才进入写入。
 3. **执行。** 首次使用 `mode: "execute"`。返工使用 `mode: "resume"`、原 `sessionId` 和 `readOnly: false`。保持 `keepSkills: true` 与 `rawPrompt: false`，开启 `progress: true`。要求 Gemini 汇报修改路径、自审发现、测试命令、退出码和阻塞项。
-4. **审查。** 仅本轮收到完整结果，且会话、结构、错误项、拒绝项和工作区检查通过后才进入常规审查。SDK 直接查看工作区中本任务的累计变更，覆盖新文件、暂存和未暂存内容。逐项核对验收条件、越界修改、测试结果及上轮问题。缺少必要证据时不得判定通过。
+4. **审查。** 仅本轮收到完整结果，且会话、结构、错误项、拒绝项和工作区检查通过后才进入常规审查。SDK 直接查看工作区中本任务的累计变更，覆盖新文件、暂存和未暂存内容。逐项核对验收条件、范围、自审、测试命令和退出码，复验上轮问题，优先独立验证关键反例。证据不足、矛盾或涉及金额精度、数据一致性等高风险时再扩大验证或复跑全套。证据充分即结束，不设工具调用数上限。缺少必要证据时不得判定通过。SDK 不为复算基线调查工作流源码或阅读无关的受保护文件。
 5. **分流。** 按下表决定下一步。最多执行 5 轮，首次写入计入上限。第 5 轮仍须审查，通过则交付，仍需返工则携带剩余问题返回桌面端。禁止自动重置计数。
 
 | 审查结果 | 必须返回的内容 | 脚本动作 |
@@ -138,7 +142,7 @@ flowchart TD
 | `model_at_capacity` 或额度受限 | 停止后续调用，保留原始原因，不自动切换模型。 |
 | 用户中断或撤销授权 | 停止派发新步骤，取消当前 SDK 调用或终止本任务的 Worker，确认退出。保留已有修改，忽略迟到的成功结果。 |
 
-工作流通过 stderr 报告阶段、轮次和检查摘要，通过 stdout 返回一份最终 JSON，包含停止原因、已用轮次、Gemini 会话 ID、变更文件、验证证据和待解决问题。分开记录 SDK 与 Gemini 可获得的用量。不要把完整对话、源文件或凭据写入额外日志。
+工作流通过 stderr 报告阶段、轮次和检查摘要，通过 stdout 返回一份最终 JSON，包含停止原因、已用轮次、Gemini 会话 ID、变更文件、验证证据和待解决问题。[运行统计](../skills/codex-gemini-workflow/references/usage.md#运行统计)只覆盖当前进程。`metrics.stages` 记录节点耗时和各模型阶段去重后的工具调用、失败次数。`usage` 分开保留 SDK 与 Gemini 的可用 token 计数。协作返工、AGY 启动和复用分别统计。跨进程续接保留原轮次，签收不会重复计算前次用量。不要把完整对话、源文件或凭据写入额外日志。
 
 桌面端 Codex 收到 `ready_for_acceptance` 后，独立检查当前实际差异和关键验证结果。若发现遗漏且还有剩余轮次，桌面端把原任务、基线、已用轮次、原 `sessionId` 和具体反馈传回脚本，从执行步骤续接。后续改动须重新审查。只有桌面端可以确认验收。
 
@@ -167,6 +171,8 @@ flowchart TD
 | 6 | 统一入口与委托 | 分析、提交点评、全权实现和追问均为零 SDK 调用，拒绝跨模式或权限升级，委托无需签收。 |
 | 7 | 流式事件和等待 | 验证来源、轮次、脱敏、队列边界、等待到期、取消、异常进程及管道清理。 |
 | 8 | AGY 进程复用 | 用真实 Windows 子进程和模拟提供方核对连续五轮的 PID、暂停续接、同回合任务隔离、授权变更、异常退出、取消和宿主断开。 |
+| 9 | SDK 输入与审查 | 验证阶段字段白名单、无基线哈希、漏报路径和上轮证据。用购物车与计价模块的零数量反例检验首轮测试通过后仍可发现缺陷并返工。 |
+| 10 | Git 环境与统计 | 用两个临时 Git 工程模拟所有权差异。验证只有目标根目录及其工作目录可用，原配置不变。检查工具事件去重、可用 token、异常退出、取消及跨进程续接计数。 |
 
 **离线开销检查**　用相同目标构造 AGY 实际 stdin 的 `message.content`，分析、指定 HEAD 点评、点评追问三个样例从 2026、2341、2075 个字符降到 942、1230、991 个字符。另传的 JSON Schema 均为 452 个字符。这些数字不含 AGY 自身上下文，不能用于估算真实账单。回归测试检查样例长度和权限规则。
 
@@ -185,5 +191,7 @@ node --test skills/codex-gemini-workflow/tests/desktop_test.mjs skills/codex-gem
 node --test tests/install_test.mjs tests/worker_install_test.mjs
 git diff --check
 ```
+
+后续性能对照沿用优惠券分摊的 143 项外部验收，另测跨模块任务。按相同任务和模型交替运行多个配对样本，分别比较总耗时、SDK 总 token、未缓存输入、工具调用和失败次数。规划 2～3 次工具调用、审查 4～6 次、SDK 总 token 降低 25% 是实验目标，不作为路由或验收条件。独立核对是否仍有重复计算指纹、调查无关工作流代码或反复触发 Git 所有权错误。
 
 真实联调在获得相应授权后使用独立测试工程，至少走通一次“发现缺陷 → 原会话返工 → 重新审查 → 桌面验收”和一次中途取消。记录实际调用次数、测试结果、耗时和可获得的用量。模拟测试与真实联调分别报告。

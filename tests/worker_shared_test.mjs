@@ -210,12 +210,15 @@ test('Gemini preserves structured-only results and flags denied actions', async 
 
 test('Gemini counts tool steps once and never fills a missing response session from the request', async () => {
   const step = { event: 'step_update', step_update: { step_index: 1, tool_info: { name: 'read_file' } } };
+  const failed = { ...step, step_update: { step_index: 1, tool_info: { error: { message: 'denied' } } } };
   const result = await runGemini({ ...common, mode: 'resume', sessionId: 'prior', readOnly: true }, env, mock([
-    step, step, { ...step, step_update: { ...step.step_update, step_index: 3 } },
+    step, failed, failed, { ...step, step_update: { ...step.step_update, step_index: 3 } },
     { event: 'result', result: { status: 'SUCCESS', response: 'done' } }
   ]));
   assert.equal(result.toolCalls, 2);
-  assert.equal(result.events, 4);
+  assert.equal(result.toolFailures, 1);
+  assert.equal(result.outcome, 'needs_review');
+  assert.equal(result.events, 5);
   assert.equal(result.sessionId, null);
 });
 

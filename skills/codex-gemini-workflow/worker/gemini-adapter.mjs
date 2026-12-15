@@ -194,8 +194,12 @@ function consume(result, event) {
   } else if (event.event === 'step_update' && event.step_update) {
     const step = event.step_update;
     if (step.tool_info && Number.isInteger(step.step_index)) {
-      if (!toolSteps.has(result)) toolSteps.set(result, new Set());
-      result.toolCalls = toolSteps.get(result).add(step.step_index).size;
+      if (!toolSteps.has(result)) toolSteps.set(result, { calls: new Set(), failures: new Set() });
+      const { calls, failures } = toolSteps.get(result);
+      calls.add(step.step_index);
+      if (step.tool_info.error) failures.add(step.step_index);
+      result.toolCalls = calls.size;
+      result.toolFailures = failures.size;
     }
     result.sessionId ??= step.conversation_id ?? null;
     if (step.step_type === 'agent_response' && typeof step.text_delta === 'string') {

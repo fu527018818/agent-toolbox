@@ -110,7 +110,8 @@ export function observe(child) {
     } else {
       if (cancelling && result.status !== 'cancelled') {
         result = { status: 'cancelled', reason: 'user_interrupt', abortedReason: 'user_interrupt',
-          workflowId: result.workflowId, stage: result.stage, roundsUsed: result.roundsUsed, changedFiles: result.changedFiles };
+          workflowId: result.workflowId, stage: result.stage, roundsUsed: result.roundsUsed, changedFiles: result.changedFiles,
+          durationMs: result.durationMs, metrics: result.metrics, usage: result.usage };
       }
       resolve({ code, result });
     }

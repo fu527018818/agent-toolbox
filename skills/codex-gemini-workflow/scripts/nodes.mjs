@@ -2,7 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 import { interrupt } from '@langchain/langgraph';
 import { beginWrite, reserveWorkspace } from './checkpoints.mjs';
 import { askCodex, createCodex } from './codex.mjs';
-import { activityData, counters, tokens } from './events.mjs';
+import { activityData, counters, stageMetrics, tokens } from './events.mjs';
 import { delegateSchema, limit, parseOutput, reportSchema, session, validate, workerSchema } from './contracts.mjs';
 import { workerRequest } from './gemini.mjs';
 import { workerFailure } from './provider-status.mjs';
@@ -60,31 +60,40 @@ export function createNodes(runtime) {
         const sdk = stage === 'plan' || stage === 'review';
         const source = sdk ? 'codex-sdk' : stage === 'execute' ? 'gemini' : 'workflow';
         const start = Date.now();
-        const activity = data => {
-          if (!config.signal.aborted) emit('activity', stage, round, activityData(data), source);
+        const data = {};
+        const activity = value => {
+          if (config.signal.aborted) return;
+          Object.assign(data, counters(value));
+          emit('activity', stage, round, activityData(value), source);
         };
         if (stage !== 'execute') {
           emit('stage_started', stage, round, {}, source);
           poll();
         }
         let update;
-        try { update = await run(current, config.signal, activity); }
-        catch (error) {
+        try {
+          update = await run(current, config.signal, activity);
+          poll();
+        } catch (error) {
           emit('stage_failed', stage, round, { elapsedMs: Date.now() - start, cancelled: config.signal.aborted }, source);
           throw error;
+        } finally {
+          Object.assign(data, counters(update?.workerResult?.result));
+          data.elapsedMs = Date.now() - start;
+          // A preflight stop or abort before dispatch is not a Gemini request.
+          if (stage !== 'execute' || usage.gemini.length > state.usage.gemini.length) {
+            runtime.stages.push(stageMetrics(stage, round, source, data));
+          }
         }
-        poll();
-        // A preflight stop has no Gemini activity to report.
         if (stage === 'execute' && !update.workerResult) return { stage, usage, ...update };
-        const data = { elapsedMs: Date.now() - start };
         if (sdk) {
-          data.usage = tokens(usage.sdk.at(-1)?.usage);
+          data.usage = usage.sdk.at(-1)?.usage;
           data.outcome = update.assessment?.status ?? update.implementationPlan?.status ?? update.status;
           if (update.assessment) data.findings = update.assessment.findings.length;
         }
         if (update.workerResult) {
           const result = update.workerResult.result;
-          Object.assign(data, counters(result), { usage: tokens(result.usage) });
+          data.usage = usage.gemini.at(-1).usage;
           if (['completed', 'failed', 'incomplete', 'model_at_capacity', 'needs_review'].includes(result.outcome)) {
             data.outcome = result.outcome;
           }
@@ -106,7 +115,7 @@ export function createNodes(runtime) {
     }),
 
     plan: node('plan', async ({ task, usage }, signal, activity) => {
-      codex ??= await createCodex();
+      codex ??= await createCodex(task.baseline.root);
       const plan = await askCodex(codex, 'plan', { task }, signal, usage.sdk, activity);
       if (plan.status === 'blocked') return stop('blocked', 'decision_required', plan.blockers);
       const outside = plan.paths.filter(file => !allowed(task, file));
@@ -138,10 +147,12 @@ export function createNodes(runtime) {
       const reset = { roundsUsed: round, report: null, assessment: null, workerResult: null };
       runtime.last = { ...state, ...reset };
       if (!request.readOnly) beginWrite(runtime);
+      const entry = { round, usage: null };
+      usage.gemini.push(entry);
       const response = await worker(request, { threadId, turnId, signal, activity, task, round });
       poll();
       const workerResult = validate(response, workerSchema, 'worker');
-      usage.gemini.push({ round, usage: workerResult.result.usage ?? null });
+      entry.usage = tokens(workerResult.result.usage);
       return { ...reset, workerResult };
     }),
 
@@ -185,7 +196,7 @@ export function createNodes(runtime) {
 
     review: node('review', async (state, signal, activity) => {
       const { task, report, changedFiles, feedback, roundsUsed, usage } = state;
-      codex ??= await createCodex();
+      codex ??= await createCodex(task.baseline.root);
       const assessment = await askCodex(codex, 'review', {
         task, round: roundsUsed, report, previousFindings: feedback, changedFiles
       }, signal, usage.sdk, activity);

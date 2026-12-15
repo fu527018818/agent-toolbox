@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PassThrough } from 'node:stream';
+import { sdkOptions } from '../scripts/codex.mjs';
 import { runWorkflow } from '../scripts/workflow.mjs';
 import { workerRequest } from '../scripts/gemini.mjs';
 import { runWorkerOnce } from '../scripts/worker-client.mjs';
@@ -111,13 +112,117 @@ test('first pass inspects the real staged, unstaged and unreported new files wit
   assert.deepEqual(result.changedFiles, files);
   assert.deepEqual(deps.calls, ['plan', 'execute', 'review']);
   assert.deepEqual(deps.contexts[1].changedFiles, files);
-  assert.deepEqual(deps.contexts[1].task.baseline, task.baseline);
+  const { cwd, goal, decisions, allowedPaths, excludedPaths, acceptance, checks } = task;
+  const shared = {
+    task: { cwd, goal, decisions, allowedPaths, excludedPaths, acceptance, checks },
+    workspace: {
+      passedAtDispatch: ['root_head_branch', 'protected_files', 'scope'],
+      protectedFiles: task.baseline.files.map(({ path, status }) => ({ path, status }))
+    }
+  };
+  assert.deepEqual(deps.contexts, [shared, { ...shared, round: 1, changedFiles: files, previousFindings: [],
+    report: { files: [files[0]], selfReview: report.selfReview, checks: report.checks } }]);
+  for (const file of task.baseline.files) assert.ok(!JSON.stringify(deps.contexts).includes(file.hash));
+  assert.deepEqual(result.metrics.stages.map(row => row.stage), ['baseline', 'plan', 'execute', 'inspect', 'review', 'verify']);
+  assert.ok(result.metrics.stages.every(row => Number.isInteger(row.elapsedMs) && row.elapsedMs >= 0));
+  assert.equal(result.metrics.stages[1].toolCalls, null);
+  assert.equal(result.metrics.agyStarts, null);
+  assert.equal(result.metrics.agyReuses, null);
   assert.deepEqual(snapshot(task.cwd).files.filter(file => !files.includes(file.path)), task.baseline.files);
   assert.equal(result.sessionId, 'gemini-one');
   assert.deepEqual(result.usage.sdk.map(entry => entry.threadId), ['sdk-1', 'sdk-2']);
   assert.equal(result.usage.gemini[0].usage.total_tokens, 20);
   assert.equal(result.roundsUsed, 1);
   assert.ok(!JSON.stringify(deps.events).includes(task.goal));
+});
+
+test('cross-module checkout: independently reproduce a missed zero quantity, repair and verify cumulative changes', async t => {
+  const { cwd, git, task, write } = project(t);
+  const files = ['src/cart.mjs', 'src/price.mjs', 'src/checkout.test.mjs'];
+  const command = 'node --test src/checkout.test.mjs';
+  const criterion = 'Free items and zero quantities must produce zero. Missing quantity defaults to one.';
+  const boundary = { location: 'src/cart.mjs:2', problem: 'quantity 0 becomes 1',
+    expected: 'zero total', verify: 'checkout({ price: 7, quantity: 0 }) === 0' };
+  const probe = () => execFileSync(process.execPath, ['--input-type=module', '--eval', [
+    "import { checkout } from './src/cart.mjs'",
+    'console.log([checkout({ price: 7, quantity: 0 }), checkout({ price: 0 }), checkout({ price: 7 })].join())'
+  ].join('\n')], { cwd, windowsHide: true, encoding: 'utf8' }).trim();
+  const results = [], reviews = [];
+  const deps = mock({
+    reviews,
+    planning: { ...plan, paths: files, steps: ['preserve zero through cart normalization and pricing'] },
+    execute(request) {
+      const repair = request.mode === 'resume';
+      if (repair) assert.ok(request.prompt.includes(boundary.verify));
+      write(files[0], "import { total } from './price.mjs'\n" +
+        'export const checkout = item => total(item.price, item.quantity ' + (repair ? '??' : '||') + ' 1)\n');
+      write(files[1], 'export const total = (price, quantity) => price * quantity\n');
+      write(files[2], [
+        "import assert from 'node:assert/strict'",
+        "import { checkout } from './cart.mjs'",
+        'assert.equal(checkout({ price: 7 }), 7)',
+        'assert.equal(checkout({ price: 0 }), 0)',
+        repair ? 'assert.equal(checkout({ price: 7, quantity: 0 }), 0)' : ''
+      ].join('\n'));
+      const { status } = spawnSync(process.execPath, ['--test', files[2]], { cwd, windowsHide: true });
+      assert.equal(status, 0);
+      return { code: 0, result: { ...completed, structuredOutput: { files: files.slice(0, 2),
+        selfReview: 'checked default quantity and free items', blockers: [], checks: [{ command, exitCode: status }] } } };
+    },
+    onRun(stage) {
+      if (stage !== 'review') return;
+      const { changedFiles, previousFindings } = deps.contexts.at(-1);
+      assert.deepEqual(changedFiles, [...files].sort());
+      assert.deepEqual(previousFindings, results.length ? [boundary] : []);
+      const totals = probe();
+      results.push(totals);
+      reviews.push(totals === '0,0,7'
+        ? { ...pass, inspectedFiles: files, evidence: [{ criterion, evidence: 'checkout returned ' + totals }] }
+        : { ...rework, inspectedFiles: files, findings: [boundary] });
+    }
+  });
+  const result = await runWorkflow({ ...task, goal: 'Calculate checkout totals', acceptance: [criterion], checks: [command] }, deps);
+  assert.equal(result.status, 'ready_for_acceptance', JSON.stringify(result));
+  assert.deepEqual(results, ['7,0,7', '0,0,7']);
+  assert.deepEqual(deps.calls, ['plan', 'execute', 'review', 'resume', 'review']);
+  assert.equal(result.metrics.reworkRounds, 1);
+  assert.equal(git('diff', '--cached', '--name-only').toString().trim(), 'user.txt');
+});
+
+test('Windows SDK Git trusts only the verified root, preserving existing process and user settings', windows, t => {
+  const { cwd, task } = project(t);
+  const other = project(t);
+  const global = path.join(directory, randomUUID());
+  fs.writeFileSync(global, '[fixture]\n  source = file\n');
+  const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_CONFIG_/i.test(name)));
+  const parent = { ...base, GIT_CONFIG_GLOBAL: global, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', git_config_count: '1', GIT_CONFIG_KEY_0: 'fixture.source',
+    GIT_CONFIG_VALUE_0: 'process', CODEX_THREAD_ID: appThread };
+  const before = { ...parent };
+  function git(env, workdir, ...args) {
+    return spawnSync('git', args, { env, cwd: workdir, encoding: 'utf8', windowsHide: true });
+  }
+  const { env: sdk, config } = sdkOptions(task.baseline.root, parent);
+  assert.deepEqual(config.shell_environment_policy.set, {
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_1: 'safe.directory', GIT_CONFIG_VALUE_1: task.baseline.root.replaceAll('\\', '/')
+  });
+  assert.equal(config.features.multi_agent, false);
+  for (const [env, dir] of [[parent, cwd], [sdkOptions(undefined, parent).env, cwd], [sdk, other.cwd]]) {
+    const denied = git(env, dir, 'status', '--short');
+    assert.notEqual(denied.status, 0);
+    assert.match(denied.stderr, /dubious ownership/);
+  }
+  for (const dir of [cwd, path.join(cwd, 'src')]) {
+    const ok = git(sdk, dir, 'status', '--short');
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(git(sdk, dir, 'config', '--get', 'fixture.source').stdout.trim(), 'process');
+  }
+  assert.equal(sdk.CODEX_THREAD_ID, undefined);
+  assert.equal(sdk.CODEX_GEMINI_CHILD, 'sdk');
+  assert.deepEqual(parent, before);
+  assert.equal(fs.readFileSync(global, 'utf8'), '[fixture]\n  source = file\n');
+  assert.throws(() => sdkOptions(cwd + '/*', parent), /Invalid Git root/);
+  assert.throws(() => sdkOptions(cwd, { GIT_CONFIG_COUNT: 'bad' }), /Invalid GIT_CONFIG_COUNT/);
 });
 
 test('authorization, baseline drift, dirty user paths, exclusions and unapproved planning stop before writing', async t => {
@@ -942,6 +1047,16 @@ test('streamed SDK activity and Worker summaries preserve source, order, rounds 
     return { id, run() { assert.fail('Do not replay a stream'); },
       async runStreamed(prompt, { signal, outputSchema }) {
         assert.match(prompt, /Never delegate/);
+        assert.match(prompt, /Do not recalculate fingerprints/);
+        assert.match(prompt, /investigate workflow internals to verify the baseline/);
+        if (outputSchema.properties.steps) {
+          assert.match(prompt, /Leave detailed investigation, implementation and testing to Gemini/);
+          assert.doesNotMatch(prompt, /git diff/);
+        } else {
+          assert.match(prompt, /git status, git diff and git diff --cached/);
+          assert.match(prompt, /critical counterexamples/);
+          assert.match(prompt, /Stop when evidence is sufficient/);
+        }
         assert.ok(signal instanceof AbortSignal);
         assert.ok(outputSchema.required.includes(responses.length === 3 ? 'steps' : 'findings'));
         const response = responses.shift();
@@ -951,20 +1066,35 @@ test('streamed SDK activity and Worker summaries preserve source, order, rounds 
           yield { type: 'item.completed', item: { ...item, status: 'completed', aggregated_output: secret } };
           yield { type: 'item.completed', item: { type: 'reasoning', text: secret } };
           yield { type: 'item.completed', item: { id: 'tool-2', type: 'mcp_tool_call', arguments: secret } };
+          yield { type: 'item.completed', item: { id: 'tool-2', type: 'mcp_tool_call', status: 'failed', error: secret } };
+          yield { type: 'item.completed', item: { ...item, id: 'tool-3', exit_code: 1 } };
+          yield { type: 'item.completed', item: { ...item, id: 'tool-3', status: 'failed', exit_code: 1 } };
           yield { type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: secret } };
           yield { type: 'item.completed', item: { type: 'agent_message', phase: 'final_answer', text: JSON.stringify(response) } };
-          yield { type: 'turn.completed', usage: { input_tokens: 42, output_tokens: 13, extra: secret } };
+          yield { type: 'turn.completed', usage: { input_tokens: 42, output_tokens: 13, cached_input_tokens: 30,
+            reasoning_output_tokens: 4, cache_write_input_tokens: 3, extra: secret } };
         })() };
       } };
   };
   deps.worker = (request, { activity }) => {
+    activity({ events: 10, toolCalls: 2, toolFailures: 1, payload: secret });
     activity({ events: 11, toolCalls: 3, elapsedMs: 12, idleMs: 1, payload: secret, tool: secret, status: secret });
-    return { code: 0, result: { ...completed, usage: { total_tokens: 23, unknown: secret }, toolCalls: 3 } };
+    return { code: 0, result: { ...completed, usage: { total_tokens: 23, thinking_tokens: 2,
+      cache_read_tokens: 10, unknown: secret }, toolCalls: 3, toolFailures: 1 } };
   };
   const result = await runWorkflow(task, deps);
   assert.equal(result.status, 'ready_for_acceptance', JSON.stringify(result));
   assert.deepEqual(result.usage.sdk.map(s => s.threadId), ids);
   assert.equal(ids.length, 3);
+  assert.ok(!JSON.stringify(result).includes(secret));
+  assert.deepEqual(result.usage.sdk.map(s => s.round), [0, 1, 2]);
+  assert.deepEqual(result.usage.sdk[0].usage, { input_tokens: 42, output_tokens: 13, cached_input_tokens: 30,
+    reasoning_output_tokens: 4, cache_write_input_tokens: 3 });
+  assert.deepEqual(result.usage.gemini[0].usage, { total_tokens: 23, thinking_tokens: 2, cache_read_tokens: 10 });
+  assert.deepEqual(result.metrics.stages.filter(row => row.source !== 'workflow')
+    .map(row => [row.stage, row.round, row.toolCalls, row.toolFailures]), [
+    ['plan', 0, 3, 2], ['execute', 1, 3, 1], ['review', 1, 3, 2], ['execute', 2, 3, 1], ['review', 2, 3, 2]
+  ]);
   const events = deps.events;
   assert.ok(!JSON.stringify(events).includes(secret));
   assert.ok(!JSON.stringify(events).includes(task.goal));
@@ -992,7 +1122,7 @@ test('streamed SDK activity and Worker summaries preserve source, order, rounds 
 
 test('incomplete, invalid, cancelled and overloaded SDK streams stop without fallback dispatch', async t => {
   const { task } = project(t);
-  for (const [kind, status] of [['incomplete', 'failed'], ['invalid', 'failed'], ['error', 'failed'],
+  for (const [kind, status] of [['incomplete', 'failed'], ['no-answer', 'failed'], ['invalid', 'failed'], ['error', 'failed'],
     ['capacity', 'model_at_capacity'], ['abort', 'cancelled']]) {
     const controller = new AbortController();
     const deps = mock();
@@ -1000,11 +1130,14 @@ test('incomplete, invalid, cancelled and overloaded SDK streams stop without fal
       run() { deps.calls.push('replay'); },
       async runStreamed(_, { signal }) {
         return { events: (async function* () {
+          yield { type: 'item.completed', item: { id: 'a', type: 'command_execution', exit_code: 2 } };
           if (kind === 'capacity') yield { type: 'turn.failed', error: { message: '429 quota exceeded' } };
           if (kind === 'error') yield { type: 'error', message: 'stopped' };
           if (kind === 'abort') { controller.abort(); assert.equal(signal.aborted, true); }
-          yield { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(kind === 'invalid' ? {} : plan) } };
-          if (kind !== 'incomplete') yield { type: 'turn.completed' };
+          if (kind !== 'no-answer') {
+            yield { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(kind === 'invalid' ? {} : plan) } };
+          }
+          if (kind !== 'incomplete') yield { type: 'turn.completed', usage: { input_tokens: 37 } };
         })() };
       }
     });
@@ -1013,6 +1146,9 @@ test('incomplete, invalid, cancelled and overloaded SDK streams stop without fal
     assert.deepEqual(deps.calls, []);
     assert.equal(deps.events.at(-1).type, status);
     assert.equal(result.continuation, undefined);
+    assert.equal(result.metrics.stages.at(-1).toolFailures, 1);
+    assert.deepEqual(result.usage.sdk[0].usage, ['invalid', 'no-answer'].includes(kind) ? { input_tokens: 37 } : null);
+    assert.equal(result.metrics.agyStarts, 0);
   }
 });
 

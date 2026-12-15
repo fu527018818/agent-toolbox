@@ -4,9 +4,40 @@ function numbers(value, keys) {
     .map(key => [key, value[key]]));
 }
 
-export const counters = value => numbers(value, ['elapsedMs', 'idleMs', 'events', 'toolCalls']);
-export const tokens = value => numbers(value, ['input_tokens', 'cached_input_tokens', 'cache_read_tokens',
-  'cache_write_input_tokens', 'output_tokens', 'reasoning_output_tokens', 'thinking_tokens', 'total_tokens']);
+export const counters = value => numbers(value,
+  ['elapsedMs', 'idleMs', 'events', 'toolCalls', 'toolFailures', 'agyStarts', 'agyReuses']);
+
+export function tokens(value) {
+  const usage = numbers(value, ['input_tokens', 'cached_input_tokens', 'cache_read_tokens',
+    'cache_write_input_tokens', 'output_tokens', 'reasoning_output_tokens', 'thinking_tokens', 'total_tokens']);
+  return Object.keys(usage).length ? usage : null;
+}
+
+// Heartbeats carry snapshots, not increments. Persist only the last observed
+// counts in the result. Token usage is already keyed by provider and round.
+export function stageMetrics(stage, round, source, data) {
+  const row = { stage, round, source, elapsedMs: data.elapsedMs };
+  if (source !== 'workflow') {
+    row.toolCalls = data.toolCalls ?? null;
+    row.toolFailures = data.toolFailures ?? null;
+  }
+  if (source === 'gemini') {
+    row.agyStarts = data.agyStarts ?? null;
+    row.agyReuses = data.agyReuses ?? null;
+  }
+  return row;
+}
+
+export function summarizeStages(stages, mode) {
+  const requests = stages.filter(row => row.source === 'gemini');
+  const count = field => requests.every(row => row[field] != null)
+    ? requests.reduce((sum, row) => sum + row[field], 0) : null;
+  return {
+    stages, agyStarts: count('agyStarts'), agyReuses: count('agyReuses'),
+    implementationRounds: mode === 'collaborate' ? requests.filter(row => row.round === 1).length : 0,
+    reworkRounds: mode === 'collaborate' ? requests.filter(row => row.round > 1).length : 0
+  };
+}
 
 export function activityData(value) {
   const data = counters(value);

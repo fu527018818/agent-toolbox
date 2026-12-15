@@ -8,6 +8,7 @@ export function createTranscript(consume) {
   return {
     get events() { return events; },
     get toolCalls() { return result.toolCalls; },
+    get toolFailures() { return result.toolFailures; },
     push(line) {
       const text = line.trim();
       if (!text) return;
@@ -67,6 +68,7 @@ export function summarize(invocation, parsed, { exitCode, durationMs, stderr, er
     durationMs, lastMessage, usage,
     ...(parsed.events != null ? { events: parsed.events, idleMs: parsed.idleMs } : {}),
     ...(parsed.toolCalls != null ? { toolCalls: parsed.toolCalls } : {}),
+    ...(parsed.toolFailures != null ? { toolFailures: parsed.toolFailures } : {}),
     ...(structuredOutput !== undefined ? { structuredOutput } : {}),
     ...(numTurns != null ? { numTurns } : {}),
     ...(deniedActions?.length ? { deniedActions } : {}),
