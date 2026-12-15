@@ -41,6 +41,7 @@ function takeIdleChain() {
   idleChain = null;
   clearTimeout(chain.idleTimer);
   chain.idleTimer = null;
+  chain.idleExpiresAt = 0;
   globalThis.process?.off?.('exit', onParentExit);
   return chain;
 }
@@ -57,6 +58,7 @@ function closeChain(chain, force = false, keepAlive = false) {
   if (idleChain === chain) takeIdleChain();
   clearTimeout(chain.idleTimer);
   chain.idleTimer = null;
+  chain.idleExpiresAt = 0;
   chain.closing = true;
   if (chain.closed) return chain.closedPromise;
   if (keepAlive) {
@@ -101,6 +103,7 @@ function parkIdleChain(chain) {
   const previous = takeIdleChain();
   if (previous && previous !== chain) void closeChain(previous, false);
   chain.state = 'idle';
+  chain.idleExpiresAt = Date.now() + chain.idleTimeoutMs;
   idleChain = chain;
   setIdleRef(chain.child, false);
   globalThis.process?.once?.('exit', onParentExit);
@@ -183,6 +186,7 @@ function inspectEligibility(task) {
 
 function matchesIdleChain(chain, { threadId, turnId, cwdKey, taskDigest, resume }) {
   if (!chain || chain.state !== 'idle' || chain.closing || chain.closed) return false;
+  if (chain.idleExpiresAt && Date.now() >= chain.idleExpiresAt) return false;
   if (!chain.child.connected || chain.child.exitCode !== null || chain.child.signalCode !== null) return false;
   if (!resume || !resume.message) return false;
   return chain.threadId === threadId.toLowerCase() &&
@@ -246,6 +250,7 @@ function createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeo
     cwdKey,
     taskDigest,
     idleTimeoutMs,
+    idleExpiresAt: 0,
     continuation: null,
     state: 'starting',
     generation: 0,
@@ -368,6 +373,7 @@ function createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeo
 function dispatchTurn(chain, task, idleTimeoutMs) {
   chain.state = 'active';
   chain.idleTimeoutMs = idleTimeoutMs;
+  chain.idleExpiresAt = 0;
   chain.closeAfterTurn = false;
   const generation = ++chain.generation;
   const requestId = randomUUID();
@@ -552,6 +558,9 @@ function dispatchTurn(chain, task, idleTimeoutMs) {
 }
 
 export function launchReusable({ cli, threadId, turnId, task, idleTimeoutMs, fallback }) {
+  if (idleChain?.idleExpiresAt && Date.now() >= idleChain.idleExpiresAt) {
+    void closeChain(takeIdleChain(), false);
+  }
   const eligibility = inspectEligibility(task);
   if (!eligibility.eligible) {
     if (task?.resume?.action === 'cancel') evictMatchingIdle(task);

@@ -59,7 +59,9 @@ export async function runWorkflow(input, options = {}) {
     progress = event => stderr.write(JSON.stringify(event) + '\n') } = options;
   // A lost Worker must also interrupt an SDK review that is still running.
   const failureSignal = new AbortController();
-  const signal = AbortSignal.any([userSignal, failureSignal.signal]);
+  const signal = options.failureSignal
+    ? AbortSignal.any([userSignal, failureSignal.signal, options.failureSignal])
+    : AbortSignal.any([userSignal, failureSignal.signal]);
   const poll = () => { check?.(); signal.throwIfAborted(); };
   const runtime = { ...options, poll, last: initial(), gemini: null, stages: [] };
   let ticket, workerExit;
@@ -116,6 +118,11 @@ export async function runWorkflow(input, options = {}) {
     runtime.last = state;
     // Do not issue a ticket until both AGY and its Worker have exited cleanly.
     workerExit = await runtime.gemini?.close();
+    if (options.liveWorker) {
+      // Drain buffered Worker IPC failures (e.g. duplicate output) before issuing a ticket.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise(resolve => setImmediate(resolve));
+    }
     poll();
     const kind = state.__interrupt__?.[0]?.value;
     if (kind) {
@@ -140,7 +147,7 @@ export async function runWorkflow(input, options = {}) {
     await runtime.active?.catch(() => {});
     if (ticket) { consume(ticket, options.directory); ticket = undefined; }
     check?.();
-    const cause = failureSignal.signal.reason;
+    const cause = options.failureSignal?.aborted ? options.failureSignal.reason : failureSignal.signal.reason;
     const cancelled = userSignal.aborted || cause?.message === 'user_interrupt';
     if (cancelled && runtime.pendingResume) consume(runtime.pendingResume, options.directory);
     const failure = cancelled ? stop('cancelled', 'user_interrupt') :
@@ -278,11 +285,22 @@ async function runReusableReadonly(args) {
         threadId, turnId, readOnly: true, signal: workerSignal,
         fail: error => workerFailController.abort(error)
       });
-      const result = await runWorkflow(task, {
+      let result = await runWorkflow(task, {
         threadId, turnId, check: turn.check, wasInterrupted: turn.wasInterrupted,
-        signal: loopController.signal, worker: gemini.run, liveWorker: true,
+        signal: loopController.signal, failureSignal: workerFailController.signal,
+        worker: gemini.run, liveWorker: true,
         progress: event => send({ type: 'event', requestId, event })
       });
+      if (workerFailController.signal.aborted && result.status === 'completed') {
+        if (result.continuation) consume(result.continuation);
+        const cause = workerFailController.signal.reason;
+        const { continuation: _c, pause: _p, ...rest } = result;
+        result = {
+          ...rest,
+          status: isCapacityError(cause?.message) ? 'model_at_capacity' : 'failed',
+          reason: cause?.message ?? String(cause)
+        };
+      }
       busy = false;
       activeRequestId = null;
       const code = expectsCleanExit(result.status) ? 0 : 1;

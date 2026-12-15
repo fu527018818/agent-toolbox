@@ -17,7 +17,7 @@
 
 ## 从 Node REPL 启动
 
-只导入真实路径下的 `scripts/desktop.mjs`。由启动器读取当前 `nodeRepl.requestMeta["x-codex-turn-metadata"]` 的 `thread_id` 和 `turn_id`，再启动 `workflow.mjs`。任务通过 stdin 传入一份 UTF-8 JSON。禁用直接调用 AGY、执行内部 Worker、导入底层 `runGemini()` 及临时包装脚本等旁路。入口标记、子会话检查和权限校验用于防误调用，普通 Node 模块与环境变量无法隔离同权限的本机代码。
+只导入真实路径下的 `scripts/desktop.mjs`。由启动器读取当前 `nodeRepl.requestMeta["x-codex-turn-metadata"]` 的 `thread_id` 和 `turn_id`，再启动 `workflow.mjs`。默认单次路径通过 stdin 传入一份 UTF-8 JSON；Windows 上显式开启 `{ reuse: true }` 的只读 `delegate/analyze` 复用路径通过 Node IPC 传递任务、事件与结果。禁用直接调用 AGY、执行内部 Worker、导入底层 `runGemini()` 及临时包装脚本等旁路。入口标记、子会话检查和权限校验用于防误调用，普通 Node 模块与环境变量无法隔离同权限的本机代码。
 
 ```js
 const fs = await import("node:fs")
@@ -74,9 +74,9 @@ nodeRepl.write(await run.waitForEvent())
 
 - 等待由子进程事件驱动。每次返回一个重要事件，先到的事件排队，最多保留最近 64 条，同一时间只能有一个等待者。规划、执行和审查开始、检查摘要、返工要求以及终态会唤醒等待。普通心跳和工具活动只更新 `run.progress()` 中按来源区分的最新快照，不消费队列。
 - `{ type: "wait_timeout" }` 只表示这次等待到期。用原 `run` 续等。宿主超时也不能当作模型失败。若宿主重置了 REPL 或已失去进程句柄，先核实进程和现场，禁止重发。当前宿主已验证单次等待超过默认 30 秒，未确认最大时限。脚本只能让正在等待的工具返回，无法保证主动唤醒已经结束的 App 对话。
-- stderr 每行一条 `{workflowId, sequence, source, type, stage, round, timestamp, data}`。序号在本次启动内递增，续接沿用图 ID、重新编号。只汇报有信息增量的事件。用 `[Codex SDK]` 标注规划、独立审查和实际发现数，用 `[Gemini]` 标注任务类型、轮次及其报告的测试结果，用 `[Workflow]` 标注实际差异、阻塞、验收或终止。不要混淆桌面会话、SDK 和 Gemini。不得根据心跳推断在读写哪个文件、编造百分比或转发工具原文。
+- 默认单次路径通过 stderr 每行输出一条 `{workflowId, sequence, source, type, stage, round, timestamp, data}`；显式只读复用路径通过 IPC 传递相同结构的事件对象。序号在单次请求内递增，续接沿用图 ID、重新编号。只汇报有信息增量的事件。用 `[Codex SDK]` 标注规划、独立审查和实际发现数，用 `[Gemini]` 标注任务类型、轮次及其报告的测试结果，用 `[Workflow]` 标注实际差异、阻塞、验收或终止。不要混淆桌面会话、SDK 和 Gemini。不得根据心跳推断在读写哪个文件、编造百分比或转发工具原文。
 - `checks_completed` 中 `files` 为工作流核对的累计变更数，`checks` 和 `failed` 来自 Gemini 报告。只有 `stage_started` 的 `action: "resume"` 才表示已经开始续接。第五轮的 `rework_required` 若 `remaining: 0` 不再执行。
-- 终态为 `decision_required`、`needs_review`、`ready_for_acceptance`、`completed`、`blocked`、`failed`、`cancelled` 或 `model_at_capacity`。进程退出并处理输出后仅交付一次，再等待返回 `null`。以下调用读取 stdout 的最终结果。也可直接等待 `finished`，需考虑宿主时限。进程异常且没有可信结果时 Promise 会拒绝，检查部分写入。
+- 终态为 `decision_required`、`needs_review`、`ready_for_acceptance`、`completed`、`blocked`、`failed`、`cancelled` 或 `model_at_capacity`。终态事件每轮仅交付一次，再等待返回 `null`。默认单次路径在进程退出并处理完 stdout 后交付终态并兑现 `finished`；显式只读复用路径在当前请求完成并收到 IPC 结果后交付终态并兑现 `finished`，此时复用进程在成功签发 `continuation` 后仍可能存活并处于空闲状态。确认资源已释放需调用 `await run.close()` 或等待空闲到期。也可直接等待 `finished`，需考虑宿主时限。进程异常且没有可信结果时 Promise 会拒绝，检查部分写入。
 
 ```js
 const { code, result } = await run.finished
@@ -113,7 +113,7 @@ await run2.close()
 ```
 
 - **复用条件与隔离**：同一桌面进程最多缓存一个空闲只读工作流进程。连续追问必须同时匹配同一桌面进程、同一 `thread_id` 与 `turn_id`、同一真实目录、同一任务与 `effort`（`low`/`medium`/`high`，缺省按原任务固定），以及最新完整的一次性 `continuation`。底层 Worker 核对固定配置、轮次递增、会话 ID 与 `sessionReadOnly`，绝不与可写权限混用。
-- **进程与会话生命周期**：仅当本轮返回 `completed` 且签发了有效的新 `continuation` 时才保留空闲进程；空闲期间仍占一个 Gemini 并发名额。空闲计时仅在请求之间生效，活跃请求进行中不会超时。跨回合、空闲到期、发起新的可复用首问、不带 `{ reuse: true }` 续接或提交 `resume.action: "cancel"` 都会关闭旧空闲进程；只要凭据仍有效且尚未消费，单次路径仍按原 `sessionId` 恢复同一 Gemini 会话。
+- **进程与会话生命周期**：复用路径通过 IPC 传输任务、事件与最终结果。`await run.finished` 仅表示当前这一轮请求完成，不代表复用进程已退出；仅当本轮返回 `completed` 且签发了有效的新 `continuation` 时才保留空闲进程（空闲期间仍占一个 Gemini 并发名额），确认资源释放须等待 `await run.close()` 或空闲到期。空闲计时仅在请求之间生效，活跃请求进行中不会超时；发起追问前会按实际到期时间再次校验。跨回合、空闲到期、发起新的可复用首问、不带 `{ reuse: true }` 续接或提交 `resume.action: "cancel"` 都会关闭旧空闲进程；只要凭据仍有效且尚未消费，单次路径仍按原 `sessionId` 恢复同一 Gemini 会话。
 - **`close()` 与 `cancel()` 区别**：`await run.close()` 是幂等的优雅关闭；若该轮仍在执行，会先等待当前请求返回完整结果，再关闭空闲工作流、Worker 与 AGY；若后续轮次已接管同一进程，旧句柄的 `close()` 不会影响新轮次。`run.cancel()` 会立即中断当前活跃请求、消费待处理凭据并终止整棵进程树。所有 `launch` 返回的句柄均提供 `close()`，单次路径上为空操作。
 - **不自动重发边界**：只有在向空闲进程发送请求之前确定无法复用（如空闲已到期、跨回合、任务/effort 或凭据不匹配、非 `delegate/analyze`）时，才走原单次路径。一旦尝试向复用进程派发请求，遇到 IPC 发送错误、断连、空闲竞态关闭、进程异常退出或 Worker 故障时一律失败关闭并清理资源，不颁发新凭据，绝不自动重发或故障切换。
 - **计量口径**：首问记 `metrics.agyStarts: 1, agyReuses: 0`，复用追问记 `metrics.agyStarts: 0, agyReuses: 1`；每轮独立报告事件序列与 `usage.gemini` 增量，不调用 Codex SDK。

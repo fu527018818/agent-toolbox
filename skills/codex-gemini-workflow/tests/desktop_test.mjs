@@ -442,7 +442,7 @@ test('readonly reuse keeps one Worker and AGY across follow-ups with effort, met
 });
 
 test('readonly reuse isolates tickets, effort, permissions, cross-turn and idle expiry', windows, async t => {
-  const { cwd, thread, begin, start, records, env } = fixture(t);
+  const { cwd, thread, begin, start, records, env, collect } = fixture(t);
   const turn1 = randomUUID();
   const turn2 = randomUUID();
   const analyze = { mode: 'delegate', action: 'analyze', cwd, goal: 'inspect entry', effort: 'low' };
@@ -499,6 +499,30 @@ test('readonly reuse isolates tickets, effort, permissions, cross-turn and idle 
   const afterExpiryInput = records().filter(r => r.kind === 'input').at(-1);
   assert.notEqual(beforeExpiry.agy, afterExpiryInput.agy);
   assert.equal(afterExpiryInput.resumed, true);
+
+  // Even when the desktop event loop blocks synchronously past idleTimeoutMs before timer callbacks run,
+  // an immediate follow-up checks the deadline before sending and falls back cleanly to one-shot.
+  const turn4 = randomUUID();
+  const fourth = await start(analyze, { DESCENDANT: '1' }, turn4, { reuse: true, idleTimeoutMs: 120 });
+  const beforeBlockedCount = records().filter(r => r.kind === 'input').length;
+  const beforeBlocked = records().filter(r => r.kind === 'input').at(-1);
+  const deadline = Date.now() + 200;
+  while (Date.now() < deadline) { /* block desktop event loop past idleTimeoutMs */ }
+  const afterBlockedRun = begin(
+    { ...analyze, action: 'resume', resume: { ...fourth.continuation, message: 'after sync stall' } },
+    {}, turn4, { reuse: true, idleTimeoutMs: 120 }
+  );
+  const { result: afterBlocked } = await collect(afterBlockedRun, analyze);
+  assert.equal(afterBlocked.status, 'completed', JSON.stringify(afterBlocked));
+  assert.equal(afterBlocked.metrics.agyStarts, 1);
+  assert.equal(afterBlocked.metrics.agyReuses, 0);
+  const blockedInputs = records().filter(r => r.kind === 'input');
+  assert.equal(blockedInputs.length, beforeBlockedCount + 1);
+  const afterBlockedInput = blockedInputs.at(-1);
+  assert.notEqual(beforeBlocked.agy, afterBlockedInput.agy);
+  assert.notEqual(beforeBlocked.worker, afterBlockedInput.worker);
+  assert.equal(afterBlockedInput.resumed, true);
+  await reaped([beforeBlocked, afterBlockedInput]);
 
   // Private IPC for read-only analyze rejects write escalation, effort drift and .write marker tampering.
   for (const change of ['write', 'effort', 'escalate']) {
@@ -580,7 +604,7 @@ test('readonly reuse active close waits for result, active work ignores idle tim
   }
 
   // Faults on a reused follow-up fail closed without continuation or resend.
-  for (const fault of ['partial', 'capacity', 'stale']) {
+  for (const fault of ['partial', 'capacity', 'stale', 'duplicate']) {
     const { cwd, start, records, env } = fixture(t);
     const turn = randomUUID();
     const analyze = { mode: 'delegate', action: 'analyze', cwd, goal: 'fault ' + fault };
@@ -590,6 +614,7 @@ test('readonly reuse active close waits for result, active work ignores idle tim
     const second = await start(followup, {}, turn, { reuse: true });
     assert.equal(second.status, fault === 'capacity' ? 'model_at_capacity' : 'failed', JSON.stringify({ fault, second }));
     assert.equal(second.continuation, undefined, fault);
+    assert.equal(second.pause, undefined, fault);
     const inputs = records().filter(r => r.kind === 'input');
     assert.equal(inputs.length, 2, fault);
     assert.equal(new Set(inputs.map(r => r.agy)).size, 1, fault);
