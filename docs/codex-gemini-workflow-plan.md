@@ -1,6 +1,6 @@
 # Codex 与 Gemini 工作流设计与验证
 
-**状态**　已用 LangGraph.js 重构，见[桌面启动与验收](../skills/codex-gemini-workflow/references/usage.md)。本轮验证限于模拟模型、隔离安装和 Windows 进程测试，尚未进行真实模型联调。现有 Worker 的权限、会话和结果语义以[协作协议](../shared/worker/protocol.md)和 [工作流用法](../skills/codex-gemini-workflow/references/usage.md)为准。
+本文记录 LangGraph.js 工作流的内部设计和验证范围。[Skill](../skills/codex-gemini-workflow/SKILL.md) 定义模式、分工和进度播报，[桌面用法](../skills/codex-gemini-workflow/references/usage.md) 定义调用和验收操作，[共享协议](../shared/worker/protocol.md) 说明通用协作原则。本轮验证限于模拟模型、隔离安装和 Windows 进程测试，尚未进行真实模型联调。
 
 ## 1. 从桌面端发起一次任务
 
@@ -36,15 +36,7 @@ flowchart TD
   L -.->|IPC cancel| W
 ```
 
-| 组件 | 职责 |
-| --- | --- |
-| 桌面端 Codex | 识别意图、确认授权、转达进度与问题。仅在协作模式确定方案、独立复核并最终验收。 |
-| LangGraph.js | 用同一张 StateGraph 管理状态、节点、条件分支、返工循环、暂停和显式恢复。 |
-| 工作区检查 | 对比 HEAD、分支、索引和文件哈希，识别受保护路径及越界修改。 |
-| Codex SDK | 仅用于协作。只读规划，独立检查各轮实际差异和测试证据，给出结构化判断。 |
-| Gemini | 委托时自行调查和决策，授权写入时实现、自审、测试和自修。协作时按计划执行及返工。 |
-
-仅 `desktop.mjs` 是公开启动接口。工作流检查启动标记和回合，Worker 检查调用角色、操作和读写权限，子会话禁止递归。不直接调用 AGY、运行或导入内部 Worker，也不另写入口。模块和环境变量只防误用，不能隔离同权限的本机代码。模型沿用原认证和计费方式。图不签收、不自动提交或推送，不启动常驻服务。
+桌面主会话通过 `desktop.mjs` 启动工作流。启动标记、回合绑定、Worker 角色和读写校验共同防止误调用，无法隔离同权限的本机代码。子会话禁止递归委派。模型沿用原认证和计费方式，工作流不自动签收、提交或推送，无常驻服务。
 
 ## 2. 文件与调用接口
 
@@ -67,7 +59,7 @@ flowchart TD
 | `scripts/events.mjs` | 统一事件结构，筛选统计字段，定义终态和唤醒条件。 |
 | `tests/`、`package.json` 和锁文件 | 用模拟调用验证流程，固定 SDK 版本，使依赖独立于业务工程。 |
 
-**桌面端 → 脚本**　`mode` 指定 `delegate` 或 `collaborate`。`action` 为 `analyze`、`review`、`execute` 或 `resume`。只读委托只需绝对工作目录和用户目标，还可指定点评对象。写入必需 `authorized: true`、原始基线和非空允许范围。协作还需已定决策、排除项、验收条件和验证命令。桌面端启动器从当前请求元数据取得真实的 `thread_id`、`turn_id`，通过参数传给脚本。脚本子进程不能假设自己能访问桌面端的 `nodeRepl` 对象。
+**桌面端 → 工作流**　桌面传入[任务对象](../skills/codex-gemini-workflow/references/usage.md#从-node-repl-启动)。例如协作首次写入用 `mode: "collaborate", action: "execute"`。`desktop.mjs` 从当前请求元数据取得 `thread_id`、`turn_id`，通过参数传给脚本。子进程不访问桌面端的 `nodeRepl` 对象。
 
 **脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。通过 [thread.runStreamed](https://github.com/openai/codex/blob/main/sdk/typescript/src/thread.ts) 传入 `outputSchema` 和 `signal`，消费真实活动，要求完整的 `turn.completed` 和最终结构化消息。仅无流式方法的适配器沿用 `run()`，流式异常不回退重发。每次审查都开新会话。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
 
@@ -75,7 +67,7 @@ flowchart TD
 
 Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真实 Git 根目录后，只在 SDK 子进程和它的工具环境中追加该根目录的 [Git 命令作用域配置](https://git-scm.com/docs/git-config) `safe.directory`。不使用通配符，不更改用户或仓库配置，不扩大写入权限。已有配置项留在环境中，仅新增的键值经 [Codex 的 shell 环境设置](https://developers.openai.com/codex/config-reference/) 传给工具。宿主若限制变量继承，应按实际错误排查。
 
-**脚本 → Gemini**　工作流从本技能的 `worker/` 目录解析 Worker 真实路径。单次委托使用 stdin/stdout JSON，协作使用本次进程树私有的 Node IPC。桌面端仍通过 stdin 提交任务、stdout 取得最终结果、stderr 接收进度。工作流生成请求时检查授权范围，Worker 收到请求时核对实际读写参数。Skill Gate 继续在工具执行时生效。
+**工作流 → 内部 Worker**　[`gemini.mjs`](../skills/codex-gemini-workflow/scripts/gemini.mjs) 把桌面模式和操作分别存入 `workflowMode` 和 `taskAction`。Worker 的 `mode` 表示本次调用的操作，沿用会话时为 `"resume"`。单次委托走 stdin/stdout JSON，协作走本次进程树私有的 Node IPC。工作流检查授权范围，Worker 复核读写参数，工具执行时应用 Skill Gate。
 
 | 标识 | 使用范围 |
 | --- | --- |
@@ -91,9 +83,9 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 
 `delegate` 由基线节点直接进入共享的执行节点，按原任务调用分析、点评或授权实现。只读任务在工作区内自动取得 Git 指纹，禁止编辑，完成时核对实际差异。写入与协作使用相同的保护路径、Skill Gate 和实际差异检查。Gemini 的答复必须符合 `{status, message, questions, checks}`。程序检查会话、退出状态、拒绝项、测试退出码和工作区。结果归属于 Gemini，桌面只转达，不执行质量复验或签收。
 
-同目标、同权限的关联只读问题由桌面合并，脚本只校验字段。分析的 `effort` 可选 low、medium（默认）或 high。点评固定 high，只读追问沿用原设置。写入和返工不传强度或模型。只读提示词保留原始目标、授权边界、AGENTS.md、非递归 Skill、Git 只读命令和结构化结果要求。初次点评由适配器写入目标，追问时通过原任务保留目标。写入仍会发现项目 Skill、传入保护文件和检查要求。
+只读任务按 [Skill](../skills/codex-gemini-workflow/SKILL.md#先判断用户意图) 选定的强度执行。提示词保留原始目标、授权边界、AGENTS.md、非递归 Skill、Git 只读命令和结构化结果要求。初次点评由适配器写入目标，追问沿用原任务。写入时发现项目 Skill，传入保护文件和检查要求。
 
-每次启动只能派发一次委托。完成返回 `completed` 和可选追问凭据，提问返回 `blocked/decision_required`，需要核实的拒绝项返回 `needs_review`。这些结果在无副作用的 `followup` 节点保留续接位置，进程退出。收到用户回复时，用原任务、顶层 `action: "resume"` 和 `resume: { ...result.continuation, message: userReply }` 恢复。既不创建 SDK 线程，也不自动返工。委托计数表示明确发起的调用次数，五轮限制只约束协作。
+每次启动只派发一次委托，不创建 SDK 线程。完成、提问和待核实的拒绝项在无副作用的 `followup` 节点保留[追问位置](../skills/codex-gemini-workflow/references/usage.md#全权委托的结果与追问)，随后退出。委托轮数统计用户明确发起的调用，不受协作五轮限制。
 
 ### 协作开发
 
@@ -101,7 +93,7 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 
 1. **记录起点。** 桌面端检查项目规则、Git 状态、暂存及未暂存差异和未跟踪文件。在当前任务中保留区分已有改动与本任务改动所需的最少基线，随任务传给脚本。若同一文件的修改无法可靠区分，先确认范围，保护原有工作。
 2. **规划。** SDK 只读查看相关规则和目标代码，得到步骤、具体路径与关键风险后返回 `ready`。不重新论证已有决策，不预写实现或做大规模枚举。深入调查、业务代码、测试及修复由 Gemini 完成。遇到待决问题返回 `blocked`。涉及未授权的架构、公开 API、依赖或范围变动时，先交回桌面端决策。只有已明确授权且计划在范围内才进入写入。
-3. **执行。** 首次使用 `mode: "execute"`。返工使用 `mode: "resume"`、原 `sessionId` 和 `readOnly: false`。保持 `keepSkills: true` 与 `rawPrompt: false`，开启 `progress: true`。要求 Gemini 汇报修改路径、自审发现、测试命令、退出码和阻塞项。
+3. **执行。** 工作流给内部 Worker 的首次请求使用 `mode: "execute"`，返工使用 `mode: "resume"` 和原 `sessionId`。两者均为 `readOnly: false`、`keepSkills: true`、`rawPrompt: false`、`progress: true`。Gemini 汇报修改路径、自审发现、测试命令、退出码和阻塞项。
 4. **审查。** 仅本轮收到完整结果，且会话、结构、错误项、拒绝项和工作区检查通过后才进入常规审查。SDK 直接查看工作区中本任务的累计变更，覆盖新文件、暂存和未暂存内容。逐项核对验收条件、范围、自审、测试命令和退出码，复验上轮问题，优先独立验证关键反例。证据不足、矛盾或涉及金额精度、数据一致性等高风险时再扩大验证或复跑全套。证据充分即结束，不设工具调用数上限。缺少必要证据时不得判定通过。SDK 不为复算基线调查工作流源码或阅读无关的受保护文件。
 5. **分流。** 按下表决定下一步。最多执行 5 轮，首次写入计入上限。第 5 轮仍须审查，通过则交付，仍需返工则携带剩余问题返回桌面端。禁止自动重置计数。
 
@@ -111,11 +103,9 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 | `rework` | 文件位置、可复现问题、预期行为和复验方法 | 将具体反馈发回同一 Gemini 会话，随后重新审查。 |
 | `blocked` | 需要决定的问题、理由和影响范围 | 停止写入，交回桌面端。 |
 
-原会话返工使用 `resume: { ...result.continuation, feedback }`。反馈中的 `location`、`problem`、`expected` 和 `verify` 均为必填项。决策、签收和取消分别通过嵌套的 `resume.action` 指定 `decide`、`accept` 或 `cancel`。详见[桌面请求示例](../skills/codex-gemini-workflow/references/usage.md)。
-
 ### 单次运行内复用 AGY
 
-- 首次写入前完成范围和 Git 检查，按需启动一个绑定 App 回合的 Worker，由它占用一个 Gemini 并发名额并启动 AGY。规划阻塞、签收和取消暂停都不会启动 AGY。进程句柄只在本次运行内存中存在，完全独立于 LangGraph 检查点。
+- 首次写入前完成范围和 Git 检查，按需启动一个绑定 App 回合的 Worker，由它占用一个 Gemini 并发名额并启动 AGY。复用仅限同一次运行、同一线程和回合、任务、工作目录及授权。规划阻塞、签收和取消暂停都不会启动 AGY。进程句柄只在内存中存在。
 - 按 [AGY 的流式输入协议](https://antigravity.google/docs/cli/headless/)使用 `--input-format stream-json --output-format stream-json`。每次写入一条 `user`，等待当前 `result`。活动、输出、错误和工具计数按轮重置。AGY 报告累计用量，当前进程首次记录原值，后续记录可核对的增量。进程重启后不推算前一进程的用量。
 - SDK 审查期间 Worker 保持空闲，不设轮间计时器。只有图明确决定返工才继续。工作流核对 App 线程、回合与任务摘要，Worker 核对目录、权限、设置、会话和连续轮次。禁止请求重叠。每轮重新检查 Git、发现适用 Skill 并传入具体反馈。图的五轮限制不依赖 AGY 的累计计数。
 - 正常收尾时结束 AGY 标准输入，核对 AGY 和 Worker 实际退出状态，再复查工作区并签发暂停凭据。若关闭超时、丢失 IPC、提前退出或重复返回结果，终止任务并保留修改。若 SDK 此时正在审查，立即中断审查。取消、异常或宿主断开时，由私有 Job Object 回收后代进程。任何路径都不会自动重发写入。
@@ -131,8 +121,9 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 | `codex-sdk` | 只读规划与审查，真实工具类型和去重调用数、命令状态、耗时和空闲时长、审查结论、发现数量及可用 token 计数。 |
 | `gemini` | 本次操作与只读标记、轮次、活动统计、实际工具步骤数、用量及执行结果。检查摘要区分 Git 累计文件数和 Gemini 报告的检查数及失败数。 |
 
-事件只传固定标签和筛选过的统计，不转发推理、工具正文、命令参数、源码或原始对话。桌面端用 Promise 等待重要阶段、检查、返工或终态，普通活动只更新快照。单个等待者、最多 64 条待消费事件，按序去重。终态在子进程关闭后交付一次。等待到期返回 `wait_timeout`，复用原对象继续等。退出异常、管道断开和取消均有清理路径。该机制不依赖外部服务，也无法保证唤醒已结束的 App 对话。
+事件只传固定标签和筛选过的统计，不转发推理、工具正文、命令参数、源码或原始对话。桌面端按序去重，最多缓存 64 条重要事件，仅允许一个等待者。普通活动只更新快照。具体操作见[按事件等待](../skills/codex-gemini-workflow/references/usage.md#按事件等待)。已验证单次等待超过 30 秒，尚未确认宿主上限。
 
+脚本每 200 毫秒及各阶段间检查本回合的取消标记。持久会话另尝试只读查询 `thread_history_1.sqlite` 的 `interrupted` 状态，依赖本机表结构。取消或桌面 IPC 断开时向 SDK 传递 AbortSignal，Windows 私有 Job Object 回收本任务的进程树，包括审查期间空闲的 Worker 和 AGY。
 
 | 情况 | 处理 |
 | --- | --- |
@@ -142,22 +133,20 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 | `model_at_capacity` 或额度受限 | 停止后续调用，保留原始原因，不自动切换模型。 |
 | 用户中断或撤销授权 | 停止派发新步骤，取消当前 SDK 调用或终止本任务的 Worker，确认退出。保留已有修改，忽略迟到的成功结果。 |
 
-工作流通过 stderr 报告阶段、轮次和检查摘要，通过 stdout 返回一份最终 JSON，包含停止原因、已用轮次、Gemini 会话 ID、变更文件、验证证据和待解决问题。[运行统计](../skills/codex-gemini-workflow/references/usage.md#运行统计)只覆盖当前进程。`metrics.stages` 记录节点耗时和各模型阶段去重后的工具调用、失败次数。`usage` 分开保留 SDK 与 Gemini 的可用 token 计数。协作返工、AGY 启动和复用分别统计。跨进程续接保留原轮次，签收不会重复计算前次用量。不要把完整对话、源文件或凭据写入额外日志。
+最终结果包含 `mode`、原始 `action`、`workflowId`、`status`、`stage`、`reason`、`roundsUsed`、`sessionId`、`changedFiles`、`checks`、`evidence`、`unresolved` 和[本次运行统计](../skills/codex-gemini-workflow/references/usage.md#运行统计)。统计不写入续接凭据。不要把完整对话、源码或凭据写入额外日志。
 
-桌面端 Codex 收到 `ready_for_acceptance` 后，独立检查当前实际差异和关键验证结果。若发现遗漏且还有剩余轮次，桌面端把原任务、基线、已用轮次、原 `sessionId` 和具体反馈传回脚本，从执行步骤续接。后续改动须重新审查。只有桌面端可以确认验收。
-
-协作只需一次显式签收。桌面端提交真实差异和复验结果，工作流核对暂停状态、写入标识、Git 指纹及证据格式，不代填或自动签收。委托无需独立验收。宿主不再用 Stop Hook 提醒补签，旧配置见[升级说明](../skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
+协作验收由桌面端[提交复验证据](../skills/codex-gemini-workflow/references/usage.md#完成或取消暂停)。工作流核对暂停状态、写入标识、Git 指纹和证据格式。发现遗漏且还有轮次时，桌面端可提交[具体反馈](../skills/codex-gemini-workflow/references/usage.md#返回原会话返工)，后续改动须重新审查。
 
 ## 5. 状态、暂停和续接
 
 - `StateSchema` 在进程内管理任务及原始基线、计划、反馈、Worker 结果、实际变更、审查、证据、用量及停止状态。使用 `UntrackedValue` 让自由文本仅在内存中存在。图的递归上限为每次调用 40 步，协作业务上限为跨进程累计 5 轮，两者独立。
-- `followup`、`decision`、`needs_review` 和 `acceptance` 只调用 `interrupt` 并解释桌面答复。写入、审查和等待分别执行。正常返工不保存图历史。MemorySaver 维护进程内检查点。暂停或保留委托追问位置时只把当前 LangGraph 检查点、待处理的中断和关联标识写入用户临时目录。业务状态仅保存轮数、Gemini 会话 ID 和工作区摘要。没有工作流数据库、完整历史、源文件或凭据。
-- 桌面端保留原任务、基线、每次返回的报告和最新凭据。带决策或具体反馈启动新进程时，检查原任务、模式、读写权限、授权范围、App 线程、此前中断、最新写入、工作区、轮数和会话。通过后先原子删除凭据文件，再用相同 workflowId 和 `Command({ resume })` 恢复。只有一个竞争进程能进入图。新决策追加到任务的 decisions，后续续接沿用累计决策。
-- 第五轮通过仅允许桌面验收或取消。技术阻塞在写入前可补充决策重新规划，已有写入后还须附具体修正反馈。额度、未知写入结果、越界、证据缺口和取消均不颁发返工凭据。临时文件丢失或进程异常退出时交回桌面检查，禁止自动重放。取消信号同时交给图、SDK 和 Worker，等待在途操作清理，Windows 私有 Job Object 负责回收进程树。
+- `followup`、`decision`、`needs_review` 和 `acceptance` 只调用 `interrupt` 并解释桌面答复。MemorySaver 在进程内维护检查点，仅在暂停或保留追问位置时向系统临时目录 `agent-toolbox-workflows-<用户目录摘要>` 写入一次性 JSON。文件含当前图检查点、中断、原回合及写入标识，业务状态仅含轮次、Gemini 会话 ID 和工作区摘要。无工作流数据库，不保存任务、源码、报告、凭据或完整历史。
+- 桌面凭据包含 `mode`、`taskAction`、`workflowId`、`sessionId`、`roundsUsed` 和 `checkpoint`。规划阶段尚无 Gemini 会话，`sessionId` 为 `null`，已用轮次为 0。已有计划时，`plannedPaths` 参与摘要校验，不写入检查点。返工时按计划路径、实际差异和授权路径重新发现子目录 Skill。
+- 新进程校验原任务、模式、权限、授权范围、App 线程、此前中断、最新写入、工作区、轮次和会话。校验通过后先原子删除检查点文件，再用原 `workflowId` 和 `Command({ resume })` 恢复，只有一个竞争进程能进入图。新决策追加到任务的 `decisions`。
+- 额度不足、未知写入结果、越界、证据缺口和取消均不颁发返工凭据。临时文件丢失或进程异常退出时交回桌面核实，禁止自动重放。
 - 每个 Git 工作区以真实根路径摘要区分，临时目录只为它保留最新写入的随机 UUID。可写任务从执行前复查到交回结果期间持有独占锁，签收和写后续接也要先获取同一把锁。竞争时返回 `workspace_busy`。派发写入前替换 UUID，任何后续写入尝试都会使此前写入的凭据失效，即使文件被改回原样。只读任务不更改标识。锁只协调本机共用该临时目录的工作流，外部修改仍按 Git 指纹检查。
-- 协作时桌面端独立复验后明确提交 `resume.action: "accept"`、`diff` 和 `checks` 结束图。详细格式见[续接和验收](../skills/codex-gemini-workflow/references/usage.md#续接和验收)。
 
-进度事件独立于检查点，不写入续接文件。`sessionId` 仅关联 Gemini 会话，不能单独作为续接凭证。
+进度事件独立于检查点，`sessionId` 仅关联 Gemini 会话。可用凭据和对应操作见[续接和验收](../skills/codex-gemini-workflow/references/usage.md#续接和验收)。
 
 ## 6. 验证范围
 

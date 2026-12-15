@@ -100,21 +100,13 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 ### Gemini 委托与协作
 
-Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文件把 LangGraph.js、Zod、Codex SDK 和平台 CLI 安装到 Skill 自己的 `node_modules`，检查包版本、二进制文件和模块导入。无需修改业务工程或配置 LangSmith。升级时自动移除指向本仓库的旧 `gemini-worker` 链接，保留个人目录。桌面端只有一个公开入口 `@gemini`，统一经 `desktop.mjs → workflow.mjs → LangGraph.js` 调用内部 Worker。禁止直接运行 AGY、执行或导入底层 Worker、另写脚本绕开工作流。
+在 Windows 和 Node.js 22+ 环境下，从仓库根目录运行 `node install.mjs codex`。安装器在技能目录按锁文件安装并校验 LangGraph.js、Zod、Codex SDK 和平台 CLI。运行任务时使用已登录的 AGY，无需修改业务工程或配置 LangSmith。曾安装独立 Gemini Worker 或验收 Hook 时请看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
 
-| 用户任务 | 路径与责任 |
-| --- | --- |
-| 点评、审查提交、分析项目、给方案 | `delegate/review` 或 `delegate/analyze`，Gemini 只读回答。 |
-| 明确全权委托实现、Codex 只传话 | `delegate/execute`，Gemini 在授权范围内自行设计、实现、自审、测试和修复。桌面如实转达问题和结果。无 SDK 调用、自动返工或独立质量验收。 |
-| 一般实现或修复 | `collaborate/execute`，SDK 只读规划，Gemini 实现和测试，每轮由新 SDK 线程独立审查。仅明确返工才自动续接，累计最多五轮，桌面独立验收。 |
+在 Codex App 中使用 `@gemini`。点评和分析默认只读。明确要求全权委托时，Gemini 在授权内独立完成任务。一般实现和修复走协作流程，由 Codex SDK 规划和审查、Gemini 实现、桌面端验收。
 
-同目标、同权限的关联只读问题合并为一次请求。分析默认使用中等推理强度，可按任务指定低或高。点评使用高强度，追问沿用原设置。实现和返工保留 AGY 当前设置。
-
-协作时，SDK 规划只确定步骤、目标文件和关键风险。Gemini 负责深入调查、编写业务代码和测试、修复问题。脚本保留完整 Git 基线和文件指纹，SDK 根据受保护路径、实际差异和测试证据独立审查。桌面端决策并最终签收。每次运行返回[分阶段耗时、工具调用与用量](skills/codex-gemini-workflow/references/usage.md#运行统计)。
-
-协作在首次写入时启动一个 Worker 和一个 AGY 进程，SDK 审查期间保留它们，自动返工沿用同一进程和会话。任务暂停或结束后释放进程。桌面端明确续接时用原检查点和会话 ID 启动新进程。只读和全权委托仍是单次调用。意外退出时保留现场，不自动重发写入。
-
-单独提及 Gemini 不触发执行。按[桌面用法](skills/codex-gemini-workflow/references/usage.md)传入授权，使用 `run.waitForEvent()` 长等待重要事件，`run.finished` 取得结果。普通活动只更新快照。两种模式共用 Git 指纹、会话检查和取消机制。显式续接须保留原任务、权限、模式和一次性检查点。详见[流程图与验证范围](docs/codex-gemini-workflow-plan.md)。没有工作流数据库或常驻服务。协作通过审查后，桌面独立复验并提交一次验收结果。曾安装专用验收 Hook 的用户请查看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
+- [选择模式和查看进度](skills/codex-gemini-workflow/SKILL.md)
+- [桌面调用、续接和验收](skills/codex-gemini-workflow/references/usage.md) · [运行统计](skills/codex-gemini-workflow/references/usage.md#运行统计)
+- [流程图、进程复用和验证范围](docs/codex-gemini-workflow-plan.md)
 
 ### Windows 停止联动
 

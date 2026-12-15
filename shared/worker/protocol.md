@@ -4,13 +4,7 @@ Use the role mapping in the active skill. In collaboration the lead owns communi
 
 ## Gemini in Codex App
 
-All Gemini tasks use [@gemini](../../skills/codex-gemini-workflow/SKILL.md) through [desktop.mjs](../../skills/codex-gemini-workflow/references/usage.md) and workflow.mjs. Only the desktop lead launches the workflow. Never invoke AGY, run or import the internal Gemini Worker directly, or script another entry point. SDK and Gemini children cannot delegate. A mention or discussion alone grants no authority.
-
-- In `delegate`, relay the original task, authorized scope, progress, questions, replies and final answer. Gemini decides how to investigate and solve the task within scope. Analysis and review are read-only. Implementation requires explicit write authorization, a baseline and allowed paths. Do not plan, independently review, rerun tests, request repairs or attest to Gemini's results. Keep the programmatic authorization, workspace, session and cancellation checks. Relay requests for additional authority to the user.
-- In `collaborate`, apply the lead responsibilities below. The graph owns planning, implementation, independent review and the five-round repair loop. The desktop alone accepts the work.
-- In either mode, wait for important events with `run.waitForEvent()` on the existing run. Use `run.finished` for the final result. Preserve the original task and single-use continuation. Never turn a read-only follow-up into a write. Do not automatically retry a cancelled or uncertain write.
-
-The remaining sections describe collaborative roles and internal wrapper behavior. Public Gemini requests always follow the desktop protocol.
+Follow the [Gemini skill](../../skills/codex-gemini-workflow/SKILL.md) for routing, authority and reporting. Only the desktop lead uses the [desktop interface](../../skills/codex-gemini-workflow/references/usage.md). In `delegate`, relay Gemini's work and skip the collaborative planning and acceptance steps below. In `collaborate`, apply the lead responsibilities. Wrapper flags in this protocol are internal to the workflow.
 
 ## Before delegating
 
@@ -39,7 +33,7 @@ Resolve material product, architecture, public API, dependency and scope choices
 
 Give the worker the goal and observable acceptance criteria, allowed files and exclusions, settled decisions and evidence, expected checks, and what to report or escalate. Let it choose local implementation details. Require changed paths, commands with exit codes, self-check findings and blockers.
 
-The workflow carries the exact session ID for Gemini follow-up. Use the exact session ID for other workers. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
+Continue only the original session. The Gemini workflow binds it through a single-use ticket. Other workers use the exact session ID. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
 
 Run serially by default. Use at most two concurrent workers of the same provider for independent read-only work or edits in separate worktrees. Never edit overlapping files in parallel. A busy worker slot calls for waiting, not a model switch.
 
