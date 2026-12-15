@@ -180,6 +180,57 @@ test('project skill discovery includes rules for planned subdirectories without 
   assert.equal(request.addDir, undefined);
 });
 
+test('cross-process repair rediscovers skills for planned, changed and allowed paths without widening scope', async t => {
+  const { task, cwd, write } = project(t);
+  for (const name of ['planned', 'changed', 'other', 'private']) {
+    const dir = 'src/' + name;
+    fs.mkdirSync(path.join(cwd, dir, '.agents/skills', name), { recursive: true });
+    write(dir + '/.agents/skills/' + name + '/SKILL.md', 'project rules');
+    write(dir + '/AGENTS.md', 'Use `' + name + '` before editing.');
+  }
+  task.allowedPaths.push('src/other', 'src/private');
+  task.baseline = snapshot(cwd);
+  const deps = mock({
+    planning: { ...plan, paths: ['src/planned/new.txt'] },
+    execute() {
+      write('src/changed/file.txt', 'partial');
+      return { code: 0, result: { ...completed, outcome: 'needs_review' } };
+    }
+  });
+  const first = await runWorkflow(task, deps);
+  assert.equal(first.status, 'needs_review');
+  assert.ok(deps.requests[0].prompt.includes('planned/SKILL.md'));
+  const request = { ...task, resume: { ...first.continuation, feedback: [finding] } };
+  const invalid = mock();
+  const tampered = await runWorkflow({ ...task, resume: { ...request.resume, plannedPaths: ['src/other'] } }, invalid);
+  assert.equal(tampered.reason, 'stale_continuation');
+  assert.deepEqual(invalid.calls, []);
+  const fixture = [
+    "import fs from 'node:fs';",
+    "import { runWorkflow } from " + JSON.stringify(pathToFileURL(cli).href) + ";",
+    "const { request, options, response } = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "let sent;",
+    "const result = await runWorkflow(request, { ...options, codex: {}, worker(input) {",
+    "  sent = input; return { code: 0, result: response };",
+    "} });",
+    "console.log(JSON.stringify({ sent, result }));"
+  ].join('\n');
+  const options = { threadId: appThread, turnId: randomUUID(), directory };
+  const response = { ...completed, outcome: 'needs_review' };
+  const output = execFileSync(process.execPath, ['--input-type=module', '--eval', fixture], {
+    cwd, input: JSON.stringify({ request, options, response }), stdio: 'pipe', windowsHide: true, encoding: 'utf8'
+  });
+  const { sent: resumed, result } = JSON.parse(output);
+  assert.equal(result.status, 'needs_review');
+  assert.deepEqual(result.continuation.plannedPaths, ['src/planned/new.txt']);
+  assert.equal(resumed.mode, 'resume');
+  assert.equal(resumed.sessionId, first.sessionId);
+  assert.equal(resumed.addDir, undefined);
+  const prompt = JSON.parse(resumed.prompt.split('\n').at(-1));
+  assert.deepEqual(prompt.allowedPaths, task.allowedPaths);
+  assert.deepEqual(prompt.skills.map(file => path.basename(path.dirname(file))).sort(), ['changed', 'other', 'planned']);
+});
+
 test('SDK capacity, invalid JSON and nested invocations fail closed', async t => {
   const { task } = project(t);
   const deps = mock({ onRun() { throw new Error('429 quota exceeded'); } });
@@ -457,15 +508,29 @@ test('fifth-round acceptance can be closed without a sixth write or another revi
 });
 
 test('cancelling a pause consumes it and prevents all future work', async t => {
-  const { task } = project(t);
-  const first = await runWorkflow(task, mock());
+  const { task, write } = project(t);
+  const first = await runWorkflow(task, mock({ execute() { write('src/file.txt', 'partial'); } }));
+  write('src/later.txt', 'after pause');
   const deps = mock();
   const stopped = await runWorkflow({ ...task, resume: { ...first.pause, action: 'cancel' } }, deps);
   assert.equal(stopped.status, 'cancelled');
   assert.equal(stopped.abortedReason, 'user_interrupt');
+  assert.deepEqual(stopped.changedFiles, ['src/file.txt', 'src/later.txt']);
   assert.equal(stopped.pause, undefined);
   const replay = await runWorkflow({ ...task, resume: { ...first.pause, feedback: [finding] } }, deps);
   assert.equal(replay.reason, 'stale_continuation');
+  assert.deepEqual(deps.calls, []);
+});
+
+test('cancelling a pause still consumes it if the workspace is unavailable', async t => {
+  const { task, cwd } = project(t);
+  const first = await runWorkflow(task, mock());
+  fs.renameSync(path.join(cwd, '.git'), path.join(cwd, 'unavailable-git'));
+  const deps = mock();
+  const result = await runWorkflow({ ...task, resume: { ...first.pause, action: 'cancel' } }, deps);
+  assert.equal(result.status, 'cancelled');
+  assert.ok(result.unresolved.length);
+  assert.equal(fs.existsSync(path.join(directory, first.pause.checkpoint + '.json')), false);
   assert.deepEqual(deps.calls, []);
 });
 

@@ -15,6 +15,12 @@ function resolvedDirectory(directory) {
   return path.join(fs.realpathSync.native(parent), path.relative(parent, directory));
 }
 
+// Bind the desktop's planned paths without storing them on disk. Tickets
+// issued before this field was added keep their original digest.
+function pauseDigest({ workflowId, plannedPaths = [] }, threadId, task, data) {
+  return digest([workflowId, threadId, task, data, ...plannedPaths]);
+}
+
 // MemorySaver owns all supersteps. Persist only an interrupted frontier, never
 // previous inputs, arbitrary pending writes, or a task that might start a write.
 export async function savePause(saver, config, kind, context) {
@@ -27,9 +33,9 @@ export async function savePause(saver, config, kind, context) {
       routing.__pregel_tasks?.length || !['plan', 'inspect', 'review', 'verify'].includes(routing['branch:to:' + kind])) {
     throw new Error('Unexpected checkpoint frontier. Inspect the workspace.');
   }
-  const { workflowId, task, threadId, turnId, guardRun, directory } = context;
+  const { workflowId, task, threadId, turnId, guardRun, directory, plannedPaths } = context;
   const data = { checkpoint, metadata, write, turnId, guardRun };
-  const ticket = { workflowId, roundsUsed, sessionId, checkpoint: digest([workflowId, threadId, task, data]) };
+  const ticket = { workflowId, roundsUsed, sessionId, plannedPaths, checkpoint: pauseDigest(context, threadId, task, data) };
   const file = checkpointFile(ticket, directory);
   const relative = path.relative(task.baseline.root, resolvedDirectory(path.dirname(file)));
   if (!path.isAbsolute(relative) && !relative.startsWith('..' + path.sep)) {
@@ -48,7 +54,7 @@ export function readPause(ticket, { task, threadId, directory }) {
   let data;
   try { data = JSON.parse(fs.readFileSync(checkpointFile(ticket, directory), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return; throw error; }
-  if (digest([ticket.workflowId, threadId, task, data]) !== ticket.checkpoint) return;
+  if (pauseDigest(ticket, threadId, task, data) !== ticket.checkpoint) return;
   const { roundsUsed, sessionId } = data.checkpoint.channel_values;
   if (roundsUsed !== ticket.roundsUsed || sessionId !== ticket.sessionId) return;
   return { ...data, kind: data.write[2][0].value };

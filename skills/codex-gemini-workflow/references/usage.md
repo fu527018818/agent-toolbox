@@ -58,6 +58,7 @@ LangGraph 在正常返工时连续执行。需要桌面介入时调用 `interrup
 
 - `workflowId` 是图线程 UUID。它与 App 的 `thread_id`、`turn_id`、SDK 各次的 `usage.sdk[].threadId` 和 Gemini 的 `sessionId` 分开使用。续接必须留在同一 App 线程，每次都从当前请求读取真实回合 ID。
 - `pause` 包含 `workflowId`、`sessionId`、`roundsUsed` 和 `checkpoint`。还有写入轮次时同时返回兼容的 `continuation`。第五轮审查通过仅返回 `pause`，允许验收或取消。规划时还没有 Gemini 会话，`sessionId` 为 `null`，已用轮次为 0。
+- 已有实施计划时，桌面端收到的凭据还包含 `plannedPaths`。续接时请原样展开整份凭据，删改计划路径会导致校验失败。返工会根据原计划路径、Git 实际变更和授权路径重新查找子目录中的 Skill。排除项和已有修改仍受保护，计划路径不会扩大写入权限，也不会写入临时检查点文件。
 - 仅安全暂停点会写入系统临时目录 `agent-toolbox-workflows-<用户目录摘要>`。文件只含 LangGraph 继续调度所需的元数据、轮次、Gemini 会话 ID、工作区摘要和原回合及守卫标识。无工作流数据库或常驻服务。任务、源码、报告、凭据及完整历史不写入检查点。
 - 脚本重新核对授权、任务、工作区、会话、守卫和轮次，在真正恢复前消费一次性文件。文件被清理、重复请求、进程异常退出、工作区漂移或无法确认上次写入时先核实现场。不能用重新启动首轮的方式绕过限制。升级前的空标记无法用于新图。
 
@@ -103,7 +104,7 @@ const closed = workflow.launch(nodeRepl.requestMeta, {
 nodeRepl.write(await closed.finished)
 ```
 
-暂停期间用户撤销授权时，改用 `resume: { ...result.pause, action: "cancel" }`。这会消费检查点并返回 `cancelled`，保留文件修改。若此前回合已有取消标记，换回合重启也不会恢复写入。
+暂停期间用户撤销授权时，改用 `resume: { ...result.pause, action: "cancel" }`。这会消费检查点并返回 `cancelled`，保留文件修改。若此前回合已有取消标记，换回合重启也不会恢复写入。两种情况下都会重新扫描 Git，`changedFiles` 列出相对原基线的当前差异，可能包含暂停后其他人做的修改。扫描失败时会在 `unresolved` 中说明原因，此时不能根据空列表推断工作区没有变更。
 
 ## 验收守卫
 

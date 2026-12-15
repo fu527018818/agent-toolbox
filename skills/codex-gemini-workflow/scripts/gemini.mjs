@@ -4,12 +4,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverInstalledSkills, extractReferencedSkills, findAgentsFiles } from '../../../hooks/skill-gate.mjs';
 import { outputSchema, reportSchema } from './contracts.mjs';
+import { allowed } from './workspace.mjs';
 
 export const workerCli = fs.realpathSync(fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url)));
 
-function projectSkills(cwd, paths) {
+function projectSkills(task, paths) {
+  const dirs = new Set([task.cwd]);
+  for (const file of new Set(paths)) {
+    if (!allowed(task, file)) continue;
+    const target = path.resolve(task.cwd, file);
+    dirs.add(fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory() ? target : path.dirname(target));
+  }
   const required = new Set();
-  for (const dir of new Set([cwd, ...paths.map(file => path.dirname(path.resolve(cwd, file)))])) {
+  for (const dir of dirs) {
     const installed = discoverInstalledSkills(dir);
     for (const file of findAgentsFiles(dir)) {
       const content = fs.readFileSync(file, 'utf8');
@@ -19,9 +26,9 @@ function projectSkills(cwd, paths) {
   return [...required];
 }
 
-export function workerRequest(task, plan, feedback, sessionId) {
+export function workerRequest(task, plan, feedback, sessionId, extraPaths = []) {
   const { cwd, goal, decisions, allowedPaths, excludedPaths, acceptance, checks, baseline } = task;
-  const skills = projectSkills(cwd, plan?.paths ?? []);
+  const skills = projectSkills(task, [...(plan?.paths ?? []), ...extraPaths, ...(sessionId ? allowedPaths : [])]);
   const prompt = [
     'Implement only the authorized task. Follow applicable AGENTS.md and use read_file on required skills before edits.',
     'Do not edit protected files or skill directories, delegate, invoke workflows, sign acceptance, stage, commit or push.',

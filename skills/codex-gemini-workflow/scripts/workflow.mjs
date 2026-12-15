@@ -14,6 +14,7 @@ async function prepareResume(runtime, resume, saver, config) {
   const { task, threadId, directory, last, poll } = runtime;
   const saved = readPause(resume, runtime);
   if (!saved) return stop('blocked', 'stale_continuation');
+  runtime.plannedPaths = resume.plannedPaths;
   const { turnId, guardRun, checkpoint, kind } = saved;
   const previous = turnGuard(threadId, turnId);
   const action = resume.action ?? 'rework';
@@ -52,8 +53,13 @@ export async function runWorkflow(input, options = {}) {
   const poll = () => { check?.(); signal.throwIfAborted(); };
   const runtime = { ...options, poll, progress, stderr, last: initial() };
   let ticket;
-  function finish(state) {
-    const result = { ...resultOf(state), workflowId: runtime.workflowId, durationMs: Date.now() - start };
+  function finish(state, { rescan = state.status === 'cancelled' } = {}) {
+    const result = { ...resultOf(state), workflowId: runtime.workflowId };
+    if (runtime.task && rescan) {
+      try { result.changedFiles = inspectWorkspace(runtime.task).changedFiles; }
+      catch (cause) { result.unresolved = [...result.unresolved, cause.message]; }
+    }
+    result.durationMs = Date.now() - start;
     if (ticket) {
       result.pause = ticket;
       if (state.roundsUsed < limit) result.continuation = ticket;
@@ -104,7 +110,8 @@ export async function runWorkflow(input, options = {}) {
         guardRun = latest.id;
       }
       ticket = await savePause(saver, config, kind, {
-        workflowId, task: state.task, threadId, turnId, guardRun, directory: options.directory
+        workflowId, task: state.task, threadId, turnId, guardRun, directory: options.directory,
+        plannedPaths: state.implementationPlan?.paths ?? runtime.plannedPaths
       });
       poll();
       if (guardRun && kind === 'acceptance') {
@@ -124,12 +131,7 @@ export async function runWorkflow(input, options = {}) {
     check?.();
     const failure = signal.aborted ? stop('cancelled', 'user_interrupt') :
       stop(capacity.test(error.message) ? 'model_at_capacity' : 'failed', error.message, runtime.last.feedback);
-    const state = { ...runtime.last, ...failure };
-    if (runtime.task) {
-      try { state.changedFiles = inspectWorkspace(runtime.task).changedFiles; }
-      catch (cause) { state.unresolved = [...(state.unresolved ?? []), cause.message]; }
-    }
-    return finish(state);
+    return finish({ ...runtime.last, ...failure }, { rescan: true });
   }
 }
 

@@ -101,7 +101,8 @@ export function createNodes(runtime) {
       const { changedFiles, expected, conflicts } = inspectWorkspace(task);
       if (expected !== state.expected) return { changedFiles, ...stop('blocked', 'workspace_changed', feedback) };
       if (conflicts.length) return { changedFiles, ...stop('blocked', 'scope_conflict', conflicts) };
-      const request = workerRequest(task, implementationPlan, feedback, sessionId);
+      const request = workerRequest(task, implementationPlan, feedback, sessionId,
+        [...changedFiles, ...(runtime.plannedPaths ?? [])]);
       const round = roundsUsed + 1;
       progress({ stage: 'execute', round });
       // Let pending IPC cancellation run after synchronous Git and skill discovery.

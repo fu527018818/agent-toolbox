@@ -144,6 +144,7 @@ test('desktop acceptance is tied to the latest actual write and fresh review, wi
     const later = invoke(workflow, { ...task, resume: { ...rejected.continuation, feedback } }, mock,
       ['--codex-turn', threadId, randomUUID()]);
     assert.equal(later.status, 'cancelled');
+    assert.deepEqual(later.changedFiles, ['hello.txt']);
     assert.deepEqual(hook('Stop'), {});
     assert.ok(accept(evidence).error);
   });

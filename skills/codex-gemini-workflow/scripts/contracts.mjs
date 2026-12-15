@@ -31,7 +31,7 @@ export const requestSchema = z.strictObject({
 
 const ticket = z.strictObject({
   workflowId: z.uuid(), checkpoint: z.hash('sha256'), roundsUsed: z.int().min(0).max(limit),
-  sessionId: session.nullable()
+  sessionId: session.nullable(), plannedPaths: strings.optional()
 });
 const evidence = z.string().trim().min(8);
 export const resumeSchema = z.union([
