@@ -209,14 +209,19 @@ Normal calls must include the current Codex `turnId`, read from
 Do not reuse a prior turn ID or invent one. Multiple reasoning rounds in one Codex
 turn share that turn ID but receive independent run IDs.
 
-The [example hooks](../hooks.example.json) run `scripts/interrupt.mjs` with Node.
-If Windows blocks the older `interrupt.ps1` command, replace both existing
-commands with the Node example using the installed path and confirm trust again.
-They only write a local, turn-scoped cancellation marker; they read no transcripts
-and perform no network request. Both use a three-second limit. Codex must trust
-the exact definitions in the user `hooks.json` before it will invoke them.
-Check the native Hooks settings/list for `trusted`; a script test alone does not
-prove the actual Stop button has been wired up.
+For Windows PowerShell, run `node skills/claude-consult/scripts/interrupt.mjs --print-hooks`
+from the toolbox root. This prints the [two shared hooks](../hooks.example.json) with
+the actual Node and script paths. The commands preserve the child exit code and
+add `.EXE` only to the hook environment when missing. Both have a three-second
+limit. Replace previous commands for this handler in the user's `hooks.json`
+only when authorized. Keep unrelated hooks. Regenerate after moving Node or
+the checkout. Confirm trust for the exact commands and check a new session.
+A script test alone cannot establish that the desktop Stop button fires them.
+
+`Interrupt` records a cancellation marker for the supplied thread and turn.
+`SessionEnd` uses the active Claude run, if present. Neither reads transcripts
+or contacts the server. A marker failure returns a JSON warning. Confirm worker
+exit separately before reporting a successful stop.
 
 - When the user says stop, use `stopChat({chatId})`. It bypasses the analysis lock,
   marks the active turn cancelled, and requests remote termination for that run only.

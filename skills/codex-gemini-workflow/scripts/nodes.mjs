@@ -1,18 +1,21 @@
 import { setImmediate } from 'node:timers/promises';
 import { interrupt } from '@langchain/langgraph';
+import { beginWrite, reserveWorkspace } from './checkpoints.mjs';
 import { askCodex, createCodex } from './codex.mjs';
-import { activityData, counters, tokens } from './events.mjs';
+import { activityData, counters, stageMetrics, tokens } from './events.mjs';
 import { delegateSchema, limit, parseOutput, reportSchema, session, validate, workerSchema } from './contracts.mjs';
-import { runGemini, workerRequest } from './gemini.mjs';
+import { workerRequest } from './gemini.mjs';
+import { workerFailure } from './provider-status.mjs';
+import { runWorkerOnce } from './worker-client.mjs';
 import { initial, stop } from './state.mjs';
-import { allowed, changes, digest, snapshot } from './workspace.mjs';
-
-export const capacity = /model_at_capacity|at capacity|overloaded|resource_exhausted|rate.limit|quota|usage limit|too many requests|\b429\b/i;
+import { allowed, digest, inspectWorkspace } from './workspace.mjs';
 
 function evidenceGaps(task, report, review, files) {
   const gaps = [];
-  for (const file of files) if (!review.inspectedFiles.includes(file)) gaps.push('Unreviewed path: ' + file);
-  for (const file of report.files) if (!files.includes(file)) gaps.push('Reported change missing from Git: ' + file);
+  const inspected = new Set(review.inspectedFiles);
+  const actual = new Set(files);
+  for (const file of files) if (!inspected.has(file)) gaps.push('Unreviewed path: ' + file);
+  for (const file of report.files) if (!actual.has(file)) gaps.push('Reported change missing from Git: ' + file);
   for (const criterion of task.acceptance) {
     if (!review.evidence.some(item => item.criterion === criterion &&
         !/^(ok|yes|pass(ed)?|done|true|n\/a|通过|完成|符合|已验证)[.!。！\s]*$/i.test(item.evidence.trim()))) {
@@ -24,26 +27,6 @@ function evidenceGaps(task, report, review, files) {
   }
   for (const { command, exitCode } of report.checks) if (exitCode !== 0) gaps.push(command + ' exited ' + exitCode);
   return gaps;
-}
-
-function workerFailure(code, result, readOnly) {
-  const { outcome, abortedReason, error, errors = [], deniedActions = [] } = result;
-  if (abortedReason === 'user_interrupt') return 'cancelled';
-  if (outcome === 'model_at_capacity' || abortedReason === 'model_at_capacity' || result.capacityErrorCount ||
-      capacity.test([error, ...errors, result.stderr].join(' '))) return 'model_at_capacity';
-  if (code !== 0 || result.exitCode !== 0 || result.ok !== true || abortedReason || (result.readOnly ?? false) !== readOnly ||
-      !['completed', 'needs_review'].includes(outcome)) return 'failed';
-  if (outcome === 'needs_review' || error || errors.length || deniedActions.length) return 'needs_review';
-}
-
-export function inspectWorkspace(runtime) {
-  const { task } = runtime;
-  const current = snapshot(task.cwd);
-  const baseline = task.baseline ?? (runtime.readBaseline ??= current);
-  const { files, conflicts } = changes(task.baseline ? task : {
-    ...task, baseline, allowedPaths: [], excludedPaths: []
-  }, current);
-  return { changedFiles: files, conflicts, expected: digest(current) };
 }
 
 // These are the only replayable nodes. No model calls or side effects before
@@ -60,7 +43,8 @@ export function waitForDesktop(kind) {
 }
 
 export function createNodes(runtime) {
-  const { poll, emit, threadId, turnId, worker = runGemini } = runtime;
+  const { poll, emit, threadId, turnId } = runtime;
+  const worker = runtime.worker ?? runtime.gemini?.run ?? runWorkerOnce;
   let { codex } = runtime;
 
   // Keep the in-flight operation available for cleanup if LangGraph observes
@@ -76,31 +60,40 @@ export function createNodes(runtime) {
         const sdk = stage === 'plan' || stage === 'review';
         const source = sdk ? 'codex-sdk' : stage === 'execute' ? 'gemini' : 'workflow';
         const start = Date.now();
-        const activity = data => {
-          if (!config.signal.aborted) emit('activity', stage, round, activityData(data), source);
+        const data = {};
+        const activity = value => {
+          if (config.signal.aborted) return;
+          Object.assign(data, counters(value));
+          emit('activity', stage, round, activityData(value), source);
         };
-        if (stage !== 'execute') emit('stage_started', stage, round, {}, source);
-        poll();
+        if (stage !== 'execute') {
+          emit('stage_started', stage, round, {}, source);
+          poll();
+        }
         let update;
-        try { update = await run(current, config.signal, activity); }
-        catch (error) {
+        try {
+          update = await run(current, config.signal, activity);
+          poll();
+        } catch (error) {
           emit('stage_failed', stage, round, { elapsedMs: Date.now() - start, cancelled: config.signal.aborted }, source);
           throw error;
+        } finally {
+          Object.assign(data, counters(update?.workerResult?.result));
+          data.elapsedMs = Date.now() - start;
+          // A preflight stop or abort before dispatch is not a Gemini request.
+          if (stage !== 'execute' || usage.gemini.length > state.usage.gemini.length) {
+            runtime.stages.push(stageMetrics(stage, round, source, data));
+          }
         }
-        poll();
-        // A preflight stop has no Gemini activity to report.
         if (stage === 'execute' && !update.workerResult) return { stage, usage, ...update };
-        const data = { elapsedMs: Date.now() - start };
         if (sdk) {
-          data.usage = tokens(usage.sdk.at(-1)?.usage);
+          data.usage = usage.sdk.at(-1)?.usage;
           data.outcome = update.assessment?.status ?? update.implementationPlan?.status ?? update.status;
           if (update.assessment) data.findings = update.assessment.findings.length;
         }
         if (update.workerResult) {
           const result = update.workerResult.result;
-          Object.assign(data, counters(result), { usage: tokens(result.usage) });
-          if (typeof result.processReused === 'boolean') data.processReused = result.processReused;
-          if (result.usageScope) data.usageScope = result.usageScope;
+          data.usage = usage.gemini.at(-1).usage;
           if (['completed', 'failed', 'incomplete', 'model_at_capacity', 'needs_review'].includes(result.outcome)) {
             data.outcome = result.outcome;
           }
@@ -122,7 +115,7 @@ export function createNodes(runtime) {
     }),
 
     plan: node('plan', async ({ task, usage }, signal, activity) => {
-      codex ??= await createCodex();
+      codex ??= await createCodex(task.baseline.root);
       const plan = await askCodex(codex, 'plan', { task }, signal, usage.sdk, activity);
       if (plan.status === 'blocked') return stop('blocked', 'decision_required', plan.blockers);
       const outside = plan.paths.filter(file => !allowed(task, file));
@@ -135,11 +128,17 @@ export function createNodes(runtime) {
       const delegated = task.mode === 'delegate';
       if (!delegated && roundsUsed >= limit) return stop('blocked', 'round_limit', feedback);
       if (roundsUsed && (!sessionId || (delegated ? !state.message : !feedback.length))) throw new Error('Missing repair context.');
-      const { changedFiles, expected, conflicts } = inspectWorkspace(runtime);
-      if (expected !== state.expected) return { changedFiles, ...stop('blocked', 'workspace_changed', feedback) };
-      if (conflicts.length) return { changedFiles, ...stop('blocked', 'scope_conflict', conflicts) };
+      if (task.action === 'execute') {
+        const reason = reserveWorkspace(runtime);
+        if (reason) return stop('blocked', reason);
+        // Planning, review or lock acquisition may have changed the workspace.
+        const { changedFiles, expected, conflicts } = inspectWorkspace(runtime);
+        if (expected !== state.expected) return { changedFiles, ...stop('blocked', 'workspace_changed', feedback) };
+        if (conflicts.length) return { changedFiles, ...stop('blocked', 'scope_conflict', conflicts) };
+      }
+      // Read-only delegation comes directly from baseline or a validated resume.
       const request = workerRequest(task, implementationPlan, feedback, sessionId,
-        [...changedFiles, ...(runtime.plannedPaths ?? [])], state.message);
+        [...state.changedFiles, ...(runtime.plannedPaths ?? [])], state.message);
       const round = roundsUsed + 1;
       emit('stage_started', 'execute', round, { action: request.mode, readOnly: request.readOnly }, 'gemini');
       // Let pending IPC cancellation run after synchronous Git and skill discovery.
@@ -147,26 +146,24 @@ export function createNodes(runtime) {
       poll();
       const reset = { roundsUsed: round, report: null, assessment: null, workerResult: null };
       runtime.last = { ...state, ...reset };
-      const response = await worker(request, { threadId, turnId, signal, activity });
+      if (!request.readOnly) beginWrite(runtime);
+      const entry = { round, usage: null };
+      usage.gemini.push(entry);
+      const response = await worker(request, { threadId, turnId, signal, activity, task, round });
       poll();
       const workerResult = validate(response, workerSchema, 'worker');
-      const geminiUsage = { round, usage: workerResult.result.usage ?? null };
-      if (workerResult.result.usageScope) geminiUsage.scope = workerResult.result.usageScope;
-      if (workerResult.result.numTurns != null && workerResult.result.numTurnsScope) {
-        geminiUsage.numTurns = workerResult.result.numTurns;
-        geminiUsage.numTurnsScope = workerResult.result.numTurnsScope;
-      }
-      usage.gemini.push(geminiUsage);
+      entry.usage = tokens(workerResult.result.usage);
       return { ...reset, workerResult };
     }),
 
     inspect: node('inspect', state => {
-      const { task, workerResult: { code, result }, roundsUsed } = state;
+      const { task, workerResult, roundsUsed } = state;
+      const { result } = workerResult;
       const { sessionId, outcome, error, errors = [], deniedActions = [], abortedReason } = result;
       const { changedFiles, expected, conflicts } = inspectWorkspace(runtime);
       const valid = session.safeParse(sessionId).success;
       const update = { changedFiles, expected, sessionId: state.sessionId ?? (valid ? sessionId : null) };
-      const failure = workerFailure(code, result, task.action !== 'execute');
+      const failure = workerFailure(workerResult, task.action !== 'execute', Boolean(runtime.gemini || runtime.liveWorker));
       if (!failure || failure === 'needs_review') {
         if (!valid || update.sessionId !== sessionId) return { ...update, ...stop('failed', 'missing_or_changed_session') };
         if (conflicts.length) return { ...update, ...stop('blocked', 'scope_conflict', conflicts) };
@@ -199,7 +196,7 @@ export function createNodes(runtime) {
 
     review: node('review', async (state, signal, activity) => {
       const { task, report, changedFiles, feedback, roundsUsed, usage } = state;
-      codex ??= await createCodex();
+      codex ??= await createCodex(task.baseline.root);
       const assessment = await askCodex(codex, 'review', {
         task, round: roundsUsed, report, previousFindings: feedback, changedFiles
       }, signal, usage.sdk, activity);

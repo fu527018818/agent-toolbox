@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { platform } from 'node:os';
 import path from 'node:path';
-import { important, terminalStatuses, terminalType } from './events.mjs';
+import { expectsCleanExit, important, terminalStatuses, terminalType } from './events.mjs';
 import { digest } from './workspace.mjs';
 
 export const DEFAULT_IDLE_MS = 120000;
@@ -11,8 +11,9 @@ const GRACE_CLOSE_MS = 3000;
 const CANCEL_GRACE_MS = 3000;
 const DRAIN_MS = 2000;
 const NODE_PROBE_TIMEOUT_MS = 5000;
-const TASK_KEYS = new Set(['mode', 'action', 'cwd', 'goal', 'resume']);
+const TASK_KEYS = new Set(['mode', 'action', 'cwd', 'goal', 'effort', 'resume']);
 const RESUME_KEYS = new Set(['workflowId', 'mode', 'taskAction', 'roundsUsed', 'sessionId', 'checkpoint', 'message']);
+const EFFORTS = new Set(['low', 'medium', 'high']);
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const nonEmptyText = value => typeof value === 'string' && Boolean(value.trim());
@@ -152,6 +153,7 @@ function inspectEligibility(task) {
   if (!nonEmptyText(task.cwd) || !path.isAbsolute(task.cwd) || !nonEmptyText(task.goal)) {
     return { eligible: false };
   }
+  if (task.effort !== undefined && !EFFORTS.has(task.effort)) return { eligible: false };
   const resume = task.resume;
   if (resume === undefined) {
     if (task.mode !== 'delegate' || task.action !== 'analyze') return { eligible: false };
@@ -173,7 +175,9 @@ function inspectEligibility(task) {
   try { realCwd = fs.realpathSync.native(task.cwd); }
   catch { return { eligible: false }; }
   const cwdKey = realCwd.toLowerCase();
-  const taskDigest = digest({ mode: 'delegate', action: 'analyze', cwd: cwdKey, goal: task.goal });
+  const taskDigest = digest({
+    mode: 'delegate', action: 'analyze', cwd: cwdKey, goal: task.goal, effort: task.effort ?? null
+  });
   return { eligible: true, cwd: task.cwd, resume: resume ?? null, cwdKey, taskDigest };
 }
 
@@ -188,7 +192,9 @@ function matchesIdleChain(chain, { threadId, turnId, cwdKey, taskDigest, resume 
     sameContinuation(chain.continuation, resume);
 }
 
-export function resolveNodeExecPath(env) {
+// Resolve the real Node executable so Windows NVM shims cannot swallow the IPC channel.
+export function resolveNodeExecPath() {
+  const probeEnv = globalThis.process?.env ? { ...globalThis.process.env, NODE_OPTIONS: '' } : undefined;
   let raw;
   try {
     raw = execFileSync('node', ['-p', 'globalThis.process.execPath'], {
@@ -197,7 +203,7 @@ export function resolveNodeExecPath(env) {
       encoding: 'utf8',
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
-      ...(env ? { env } : {})
+      ...(probeEnv ? { env: probeEnv } : {})
     });
   } catch (error) {
     const detail = error?.message ? `: ${error.message}` : '';
@@ -261,7 +267,7 @@ function createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeo
     chain.drainTimer ??= setTimeout(() => {
       chain.drainTimer = null;
       if (chain.child.pid && chain.child.exitCode === null && !chain.child.signalCode) {
-        chain.failure ??= new Error('Workflow pipe disconnected. Inspect partial edits.');
+        chain.failure ??= new Error('Workflow pipe disconnected.');
         killChild(chain.child);
       }
       chain.child.stdout?.destroy?.();
@@ -269,7 +275,7 @@ function createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeo
       if (chain.activeTurn) {
         chain.activeTurn.settle({
           code: chain.child.exitCode,
-          error: chain.failure ?? new Error('Workflow pipe disconnected. Inspect partial edits.'),
+          error: chain.failure ?? new Error('Workflow pipe disconnected.'),
           reusable: false
         });
       }
@@ -292,7 +298,12 @@ function createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeo
       const current = chain.activeTurn;
       if (current && current.generation === chain.generation &&
           (message.requestId === undefined || message.requestId === current.requestId)) {
-        if (current.onIdleClosed?.()) return;
+        current.settle({
+          code: chain.child.exitCode,
+          error: new Error('Reusable workflow closed before accepting the request.'),
+          reusable: false
+        });
+        return;
       }
       if (!chain.activeTurn) void closeChain(chain, false);
       return;
@@ -344,7 +355,7 @@ function createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeo
     if (chain.activeTurn) {
       chain.activeTurn.settle({
         code,
-        error: chain.failure ?? new Error('Workflow stopped without a valid result (exit ' + code + '). Inspect partial edits.'),
+        error: chain.failure ?? new Error('Workflow stopped without a valid result (exit ' + code + ').'),
         reusable: false
       });
     }
@@ -354,15 +365,12 @@ function createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeo
   return chain;
 }
 
-function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
+function dispatchTurn(chain, task, idleTimeoutMs) {
   chain.state = 'active';
   chain.idleTimeoutMs = idleTimeoutMs;
   chain.closeAfterTurn = false;
   const generation = ++chain.generation;
   const requestId = randomUUID();
-  const launchEnv = typeof fallback === 'function' && globalThis.process?.env
-    ? { ...globalThis.process.env }
-    : undefined;
   setIdleRef(chain.child, true);
 
   const queue = [];
@@ -375,7 +383,6 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
   let closed = false;
   let cancelling = false;
   let cancelTimer = null;
-  let fallbackRun = null;
 
   function deliver(event) {
     if (pending) {
@@ -404,7 +411,7 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
   }
 
   function onEvent(event) {
-    if (closed || cancelling || fallbackRun) return;
+    if (closed || cancelling) return;
     if (!event?.workflowId || !Number.isSafeInteger(event.sequence) || event.sequence <= (last?.sequence ?? 0) ||
         !['workflow', 'codex-sdk', 'gemini'].includes(event.source) ||
         (last && event.workflowId !== last.workflowId)) return;
@@ -415,7 +422,7 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
   }
 
   function settle({ code, result, reusable, error }) {
-    if (closed || fallbackRun) return;
+    if (closed) return;
     closed = true;
     clearTimeout(cancelTimer);
     cancelTimer = null;
@@ -424,11 +431,10 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
     if (chain.activeTurn?.requestId === requestId) chain.activeTurn = null;
 
     let finalResult = result;
-    const success = ['completed', 'accepted', 'ready_for_acceptance'].includes(finalResult?.status);
     let canPark = Boolean(reusable);
-    if (error || !terminalStatuses.includes(finalResult?.status) || (success && code !== 0) ||
+    if (error || !terminalStatuses.includes(finalResult?.status) || (expectsCleanExit(finalResult.status) && code !== 0) ||
         (last && finalResult.workflowId !== last.workflowId)) {
-      const failure = error ?? new Error('Workflow stopped without a valid result (exit ' + code + '). Inspect partial edits.');
+      const failure = error ?? new Error('Workflow stopped without a valid result (exit ' + code + ').');
       reject(failure);
       finalResult = { status: 'failed', stage: last?.stage ?? 'input', roundsUsed: last?.round ?? 0 };
       canPark = false;
@@ -437,7 +443,8 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
         finalResult = {
           status: 'cancelled', reason: 'user_interrupt', abortedReason: 'user_interrupt',
           workflowId: finalResult.workflowId, stage: finalResult.stage,
-          roundsUsed: finalResult.roundsUsed, changedFiles: finalResult.changedFiles
+          roundsUsed: finalResult.roundsUsed, changedFiles: finalResult.changedFiles,
+          durationMs: finalResult.durationMs, metrics: finalResult.metrics, usage: finalResult.usage
         };
         canPark = false;
       }
@@ -460,6 +467,7 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
       !chain.closeAfterTurn &&
       !chain.closed &&
       finalResult.status === 'completed' &&
+      Boolean(finalResult.continuation?.workflowId) &&
       Boolean(finalResult.continuation?.checkpoint) &&
       Boolean(finalResult.continuation?.sessionId) &&
       chain.child.connected &&
@@ -475,77 +483,16 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
     resolveTurnDone();
   }
 
-  function onIdleClosed() {
-    if (closed || cancelling || fallbackRun || last || typeof fallback !== 'function') return false;
-    if (chain.generation !== generation) return false;
-    clearTimeout(cancelTimer);
-    cancelTimer = null;
-    clearTimeout(chain.drainTimer);
-    chain.drainTimer = null;
-    if (chain.activeTurn?.requestId === requestId) chain.activeTurn = null;
-    void closeChain(chain, false, chain.keepAliveOnClose);
+  chain.activeTurn = { requestId, generation, onEvent, settle };
 
-    let next;
-    try {
-      next = fallback(launchEnv);
-    } catch (error) {
-      settle({ code: 1, error, reusable: false });
-      return true;
-    }
-    fallbackRun = next;
-    let nextFinishedSettled = false;
-    let nextEventsDrained = false;
-    const maybeResolveTurnDone = () => {
-      if (nextFinishedSettled && nextEventsDrained) resolveTurnDone();
-    };
-    next.finished.then(
-      value => {
-        resolve(value);
-        nextFinishedSettled = true;
-        maybeResolveTurnDone();
-      },
-      error => {
-        reject(error);
-        nextFinishedSettled = true;
-        maybeResolveTurnDone();
-      }
-    );
-    void (async () => {
-      try {
-        for (let event; (event = await next.waitForEvent({ timeoutMs: 2147483647 }));) {
-          if (event.type === 'wait_timeout') continue;
-          if (event.source) activity[event.source] = event;
-          deliver(event);
-        }
-      } catch { /* fallbackRun.finished reports errors */ }
-      closed = true;
-      if (pending) {
-        const waiter = pending;
-        pending = undefined;
-        clearTimeout(waiter.timer);
-        waiter.resolve(null);
-      }
-      nextEventsDrained = true;
-      maybeResolveTurnDone();
-    })();
-    return true;
-  }
-
-  chain.activeTurn = { requestId, generation, onEvent, settle, onIdleClosed };
-
+  // Never resend once dispatch has been attempted; fail closed on send uncertainty.
   const payload = { type: 'run', requestId, task, idleTimeoutMs };
   try {
     if (!chain.child.connected) {
       settle({ code: chain.child.exitCode, error: new Error('Reusable workflow IPC is disconnected.'), reusable: false });
     } else {
       chain.child.send(payload, error => {
-        if (!error || closed || fallbackRun) return;
-        if (typeof fallback === 'function' && !last && !chain.closed) {
-          chain.failure ??= error;
-          chain.drain?.();
-          return;
-        }
-        settle({ code: chain.child.exitCode, error, reusable: false });
+        if (error && !closed) settle({ code: chain.child.exitCode, error, reusable: false });
       });
     }
   } catch (error) {
@@ -555,19 +502,15 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
   return {
     finished,
     waitForEvent,
-    progress() { return fallbackRun ? fallbackRun.progress() : { ...activity }; },
+    progress() { return { ...activity }; },
     cancel() {
       if (closed || cancelling) return;
       cancelling = true;
       queue.length = 0;
-      if (fallbackRun) {
-        fallbackRun.cancel();
-        return;
-      }
       chain.closeAfterTurn = true;
       let forced = false;
       const forceStop = error => {
-        if (forced || closed || fallbackRun) return;
+        if (forced || closed) return;
         forced = true;
         clearTimeout(cancelTimer);
         cancelTimer = null;
@@ -578,7 +521,7 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
       if (chain.child.connected) {
         try {
           chain.child.send({ type: 'cancel', requestId }, error => {
-            if (error && !closed && !fallbackRun) forceStop(error);
+            if (error && !closed) forceStop(error);
           });
           cancelTimer = setTimeout(() => {
             forceStop(new Error('Reusable workflow cancel timed out.'));
@@ -591,26 +534,11 @@ function dispatchTurn(chain, task, idleTimeoutMs, fallback) {
       }
     },
     async close() {
-      if (fallbackRun) {
-        await Promise.all([
-          closeChain(chain, false, true),
-          turnDone,
-          Promise.resolve(fallbackRun.close?.())
-        ]);
-        return;
-      }
       if (chain.generation !== generation) return;
       if (!closed) {
         chain.closeAfterTurn = true;
         chain.keepAliveOnClose = true;
         await turnDone;
-        if (fallbackRun) {
-          await Promise.all([
-            closeChain(chain, false, true),
-            Promise.resolve(fallbackRun.close?.())
-          ]);
-          return;
-        }
         await chain.closedPromise;
         return;
       }
@@ -634,7 +562,10 @@ export function launchReusable({ cli, threadId, turnId, task, idleTimeoutMs, fal
   if (resume) {
     if (matchesIdleChain(idleChain, { threadId, turnId, cwdKey, taskDigest, resume })) {
       const chain = takeIdleChain();
-      return dispatchTurn(chain, task, idleTimeoutMs, fallback);
+      return dispatchTurn(chain, task, idleTimeoutMs);
+    }
+    if (idleChain && (idleChain.threadId !== threadId.toLowerCase() || idleChain.turnId !== turnId.toLowerCase())) {
+      evictMatchingIdle(task);
     }
     return fallback();
   }
@@ -643,8 +574,6 @@ export function launchReusable({ cli, threadId, turnId, task, idleTimeoutMs, fal
   const previous = takeIdleChain();
   if (previous) void closeChain(previous, false);
 
-  const chain = createChain({
-    cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeoutMs
-  });
+  const chain = createChain({ cli, threadId, turnId, cwd, cwdKey, taskDigest, idleTimeoutMs });
   return dispatchTurn(chain, task, idleTimeoutMs);
 }

@@ -61,22 +61,28 @@ export function allowed(task, file) {
   if (!relativeFile(file)) return false;
   const name = key(file);
   const contains = rule => rule === '.' || name === key(rule) || name.startsWith(key(rule) + '/');
+  if (!task.allowedPaths.some(contains) || task.excludedPaths.some(contains) ||
+      task.baseline.files.some(item => key(item.path) === name)) return false;
   // A planned path through a junction may write outside Git's view entirely.
   let dir = task.cwd;
   for (const part of file.split('/')) {
     dir = path.join(dir, part);
     if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
   }
-  return task.allowedPaths.some(contains) && !task.excludedPaths.some(contains)
-    && !task.baseline.files.some(item => key(item.path) === name);
+  return true;
 }
 
-export function changes(task, now) {
-  const before = task.baseline;
+export function inspectWorkspace(runtime) {
+  const { task } = runtime;
+  const now = snapshot(task.cwd);
+  const expected = digest(now);
+  // Read-only tasks have no desktop-supplied baseline. Any delta conflicts.
+  const before = task.baseline ?? (runtime.readBaseline ??= now);
+  if (before === now) return { changedFiles: [], conflicts: [], expected };
   const prior = new Map(before.files.map(item => [item.path, item.hash]));
   const current = new Map(now.files.map(item => [item.path, item.hash]));
-  const files = [...new Set([...prior.keys(), ...current.keys()])].filter(file => prior.get(file) !== current.get(file));
-  const conflicts = files.filter(file => !allowed(task, file));
+  const changedFiles = [...new Set([...prior.keys(), ...current.keys()])].filter(file => prior.get(file) !== current.get(file));
+  const conflicts = changedFiles.filter(file => !task.baseline || !allowed(task, file));
   if (before.root !== now.root || before.head !== now.head || before.branch !== now.branch) conflicts.push('Git HEAD');
-  return { files, conflicts };
+  return { changedFiles, conflicts, expected };
 }

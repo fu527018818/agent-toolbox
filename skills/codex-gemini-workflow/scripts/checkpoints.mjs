@@ -1,7 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { tryAcquireSlot } from '../../../shared/worker/state.mjs';
 import { digest } from './workspace.mjs';
+
+const defaultDirectory = path.join(os.tmpdir(), 'agent-toolbox-workflows-' + digest(os.homedir()));
 
 // Git expands Windows short names and the temp directory may be a junction.
 // Resolve the existing ancestor before creating any checkpoint directory.
@@ -13,6 +17,43 @@ function resolvedDirectory(directory) {
     parent = next;
   }
   return path.join(fs.realpathSync.native(parent), path.relative(parent, directory));
+}
+
+function ensureDirectory(root, directory = defaultDirectory) {
+  const dir = resolvedDirectory(directory);
+  const relative = path.relative(root, dir);
+  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+    throw new Error('Checkpoint directory must be outside the Git workspace.');
+  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+// Only write-capable work and desktop acceptance take this lock. Hold it
+// through inspection and handoff. A later write invalidates earlier tickets
+// even if the Worker fails or the final Git bytes happen to be identical.
+export function reserveWorkspace(runtime, previousId) {
+  if (runtime.lease) return;
+  const root = runtime.task.baseline.root;
+  const dir = ensureDirectory(root, runtime.directory);
+  const key = digest(process.platform === 'win32' ? root.toLowerCase() : root);
+  const file = path.join(dir, key + '.write');
+  runtime.lease = tryAcquireSlot(file + '.lock');
+  if (!runtime.lease) return 'workspace_busy';
+  if (previousId) {
+    try {
+      if (fs.readFileSync(file, 'utf8') !== previousId) return 'superseded_write';
+    } catch (error) {
+      if (error.code === 'ENOENT') return 'superseded_write';
+      throw error;
+    }
+  }
+  runtime.writeFile = file;
+}
+
+export function beginWrite(runtime) {
+  runtime.writeId = randomUUID();
+  fs.writeFileSync(runtime.writeFile, runtime.writeId, { mode: 0o600, flush: true });
 }
 
 // Bind the desktop's planned paths without storing them on disk. Tickets
@@ -33,21 +74,18 @@ export async function savePause(saver, config, kind, context) {
       routing.__pregel_tasks?.length || !['plan', 'inspect', 'review', 'verify'].includes(routing['branch:to:' + kind])) {
     throw new Error('Unexpected checkpoint frontier. Inspect the workspace.');
   }
-  const { workflowId, task, threadId, turnId, guardRun, directory, plannedPaths } = context;
-  const data = { checkpoint, metadata, write, turnId, guardRun };
+  const { workflowId, task, threadId, turnId, writeId = null, directory, plannedPaths } = context;
+  if (task.action === 'execute' && roundsUsed && !writeId) throw new Error('Missing workspace write ID.');
+  const data = { checkpoint, metadata, write, turnId, writeId };
   const ticket = { workflowId, mode: task.mode, taskAction: task.action, roundsUsed, sessionId, plannedPaths,
     checkpoint: pauseDigest(context, threadId, task, data) };
   const file = checkpointFile(ticket, directory);
-  const relative = path.relative(context.root, resolvedDirectory(path.dirname(file)));
-  if (!path.isAbsolute(relative) && !relative.startsWith('..' + path.sep)) {
-    throw new Error('Checkpoint directory must be outside the Git workspace.');
-  }
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  ensureDirectory(context.root, directory);
   fs.writeFileSync(file, JSON.stringify(data), { mode: 0o600, flag: 'wx', flush: true });
   return ticket;
 }
 
-function checkpointFile(ticket, directory = path.join(os.tmpdir(), 'agent-toolbox-workflows-' + digest(os.homedir()))) {
+function checkpointFile(ticket, directory = defaultDirectory) {
   return path.join(directory, ticket.checkpoint + '.json');
 }
 

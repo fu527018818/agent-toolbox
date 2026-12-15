@@ -7,10 +7,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PassThrough } from 'node:stream';
+import { sdkOptions } from '../scripts/codex.mjs';
 import { runWorkflow } from '../scripts/workflow.mjs';
-import { runGemini, workerRequest } from '../scripts/gemini.mjs';
+import { workerRequest } from '../scripts/gemini.mjs';
+import { runWorkerOnce } from '../scripts/worker-client.mjs';
 import { snapshot, launch } from '../scripts/desktop.mjs';
-import { allowed } from '../scripts/workspace.mjs';
+import { buildGeminiInvocation } from '../worker/gemini-adapter.mjs';
+import { parseRequest } from '../scripts/contracts.mjs';
+import { isCapacityError, isModelAtCapacityText } from '../scripts/provider-status.mjs';
+import { allowed, digest } from '../scripts/workspace.mjs';
 import { alive, cancelled, started, until, windows, workerFixture } from '../../../tests/windows-worker-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/workflow.mjs', import.meta.url));
@@ -107,13 +112,117 @@ test('first pass inspects the real staged, unstaged and unreported new files wit
   assert.deepEqual(result.changedFiles, files);
   assert.deepEqual(deps.calls, ['plan', 'execute', 'review']);
   assert.deepEqual(deps.contexts[1].changedFiles, files);
-  assert.deepEqual(deps.contexts[1].task.baseline, task.baseline);
+  const { cwd, goal, decisions, allowedPaths, excludedPaths, acceptance, checks } = task;
+  const shared = {
+    task: { cwd, goal, decisions, allowedPaths, excludedPaths, acceptance, checks },
+    workspace: {
+      passedAtDispatch: ['root_head_branch', 'protected_files', 'scope'],
+      protectedFiles: task.baseline.files.map(({ path, status }) => ({ path, status }))
+    }
+  };
+  assert.deepEqual(deps.contexts, [shared, { ...shared, round: 1, changedFiles: files, previousFindings: [],
+    report: { files: [files[0]], selfReview: report.selfReview, checks: report.checks } }]);
+  for (const file of task.baseline.files) assert.ok(!JSON.stringify(deps.contexts).includes(file.hash));
+  assert.deepEqual(result.metrics.stages.map(row => row.stage), ['baseline', 'plan', 'execute', 'inspect', 'review', 'verify']);
+  assert.ok(result.metrics.stages.every(row => Number.isInteger(row.elapsedMs) && row.elapsedMs >= 0));
+  assert.equal(result.metrics.stages[1].toolCalls, null);
+  assert.equal(result.metrics.agyStarts, null);
+  assert.equal(result.metrics.agyReuses, null);
   assert.deepEqual(snapshot(task.cwd).files.filter(file => !files.includes(file.path)), task.baseline.files);
   assert.equal(result.sessionId, 'gemini-one');
   assert.deepEqual(result.usage.sdk.map(entry => entry.threadId), ['sdk-1', 'sdk-2']);
   assert.equal(result.usage.gemini[0].usage.total_tokens, 20);
   assert.equal(result.roundsUsed, 1);
   assert.ok(!JSON.stringify(deps.events).includes(task.goal));
+});
+
+test('cross-module checkout: independently reproduce a missed zero quantity, repair and verify cumulative changes', async t => {
+  const { cwd, git, task, write } = project(t);
+  const files = ['src/cart.mjs', 'src/price.mjs', 'src/checkout.test.mjs'];
+  const command = 'node --test src/checkout.test.mjs';
+  const criterion = 'Free items and zero quantities must produce zero. Missing quantity defaults to one.';
+  const boundary = { location: 'src/cart.mjs:2', problem: 'quantity 0 becomes 1',
+    expected: 'zero total', verify: 'checkout({ price: 7, quantity: 0 }) === 0' };
+  const probe = () => execFileSync(process.execPath, ['--input-type=module', '--eval', [
+    "import { checkout } from './src/cart.mjs'",
+    'console.log([checkout({ price: 7, quantity: 0 }), checkout({ price: 0 }), checkout({ price: 7 })].join())'
+  ].join('\n')], { cwd, windowsHide: true, encoding: 'utf8' }).trim();
+  const results = [], reviews = [];
+  const deps = mock({
+    reviews,
+    planning: { ...plan, paths: files, steps: ['preserve zero through cart normalization and pricing'] },
+    execute(request) {
+      const repair = request.mode === 'resume';
+      if (repair) assert.ok(request.prompt.includes(boundary.verify));
+      write(files[0], "import { total } from './price.mjs'\n" +
+        'export const checkout = item => total(item.price, item.quantity ' + (repair ? '??' : '||') + ' 1)\n');
+      write(files[1], 'export const total = (price, quantity) => price * quantity\n');
+      write(files[2], [
+        "import assert from 'node:assert/strict'",
+        "import { checkout } from './cart.mjs'",
+        'assert.equal(checkout({ price: 7 }), 7)',
+        'assert.equal(checkout({ price: 0 }), 0)',
+        repair ? 'assert.equal(checkout({ price: 7, quantity: 0 }), 0)' : ''
+      ].join('\n'));
+      const { status } = spawnSync(process.execPath, ['--test', files[2]], { cwd, windowsHide: true });
+      assert.equal(status, 0);
+      return { code: 0, result: { ...completed, structuredOutput: { files: files.slice(0, 2),
+        selfReview: 'checked default quantity and free items', blockers: [], checks: [{ command, exitCode: status }] } } };
+    },
+    onRun(stage) {
+      if (stage !== 'review') return;
+      const { changedFiles, previousFindings } = deps.contexts.at(-1);
+      assert.deepEqual(changedFiles, [...files].sort());
+      assert.deepEqual(previousFindings, results.length ? [boundary] : []);
+      const totals = probe();
+      results.push(totals);
+      reviews.push(totals === '0,0,7'
+        ? { ...pass, inspectedFiles: files, evidence: [{ criterion, evidence: 'checkout returned ' + totals }] }
+        : { ...rework, inspectedFiles: files, findings: [boundary] });
+    }
+  });
+  const result = await runWorkflow({ ...task, goal: 'Calculate checkout totals', acceptance: [criterion], checks: [command] }, deps);
+  assert.equal(result.status, 'ready_for_acceptance', JSON.stringify(result));
+  assert.deepEqual(results, ['7,0,7', '0,0,7']);
+  assert.deepEqual(deps.calls, ['plan', 'execute', 'review', 'resume', 'review']);
+  assert.equal(result.metrics.reworkRounds, 1);
+  assert.equal(git('diff', '--cached', '--name-only').toString().trim(), 'user.txt');
+});
+
+test('Windows SDK Git trusts only the verified root, preserving existing process and user settings', windows, t => {
+  const { cwd, task } = project(t);
+  const other = project(t);
+  const global = path.join(directory, randomUUID());
+  fs.writeFileSync(global, '[fixture]\n  source = file\n');
+  const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_CONFIG_/i.test(name)));
+  const parent = { ...base, GIT_CONFIG_GLOBAL: global, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', git_config_count: '1', GIT_CONFIG_KEY_0: 'fixture.source',
+    GIT_CONFIG_VALUE_0: 'process', CODEX_THREAD_ID: appThread };
+  const before = { ...parent };
+  function git(env, workdir, ...args) {
+    return spawnSync('git', args, { env, cwd: workdir, encoding: 'utf8', windowsHide: true });
+  }
+  const { env: sdk, config } = sdkOptions(task.baseline.root, parent);
+  assert.deepEqual(config.shell_environment_policy.set, {
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_1: 'safe.directory', GIT_CONFIG_VALUE_1: task.baseline.root.replaceAll('\\', '/')
+  });
+  assert.equal(config.features.multi_agent, false);
+  for (const [env, dir] of [[parent, cwd], [sdkOptions(undefined, parent).env, cwd], [sdk, other.cwd]]) {
+    const denied = git(env, dir, 'status', '--short');
+    assert.notEqual(denied.status, 0);
+    assert.match(denied.stderr, /dubious ownership/);
+  }
+  for (const dir of [cwd, path.join(cwd, 'src')]) {
+    const ok = git(sdk, dir, 'status', '--short');
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(git(sdk, dir, 'config', '--get', 'fixture.source').stdout.trim(), 'process');
+  }
+  assert.equal(sdk.CODEX_THREAD_ID, undefined);
+  assert.equal(sdk.CODEX_GEMINI_CHILD, 'sdk');
+  assert.deepEqual(parent, before);
+  assert.equal(fs.readFileSync(global, 'utf8'), '[fixture]\n  source = file\n');
+  assert.throws(() => sdkOptions(cwd + '/*', parent), /Invalid Git root/);
+  assert.throws(() => sdkOptions(cwd, { GIT_CONFIG_COUNT: 'bad' }), /Invalid GIT_CONFIG_COUNT/);
 });
 
 test('authorization, baseline drift, dirty user paths, exclusions and unapproved planning stop before writing', async t => {
@@ -180,6 +289,25 @@ test('project skill discovery includes rules for planned subdirectories without 
   assert.equal(request.addDir, undefined);
 });
 
+test('shared AGENTS text is read once per request but same-name skills still resolve locally', t => {
+  const { task, cwd, write } = project(t);
+  const paths = ['src/a', 'src/b'];
+  const skill = '.agents/skills/workflow-fixture/SKILL.md';
+  for (const dir of paths) {
+    fs.mkdirSync(path.dirname(path.join(cwd, dir, skill)), { recursive: true });
+    write(dir + '/' + skill, 'local rules');
+  }
+  write('AGENTS.md', 'Use `workflow-fixture`.');
+  const read = t.mock.method(fs, 'readFileSync');
+  const discover = () => JSON.parse(workerRequest(task, { ...plan, paths }, []).prompt.split('\n').at(-1)).skills;
+  assert.deepEqual(discover(), paths.map(dir => path.join(cwd, dir, skill).replaceAll('\\', '/')));
+  const reads = () => read.mock.calls.filter(call => call.arguments[0] === path.join(cwd, 'AGENTS.md')).length;
+  assert.equal(reads(), 1);
+  write('AGENTS.md', 'No additional skills.');
+  assert.deepEqual(discover(), []);
+  assert.equal(reads(), 2);
+});
+
 test('cross-process repair rediscovers skills for planned, changed and allowed paths without widening scope', async t => {
   const { task, cwd, write } = project(t);
   for (const name of ['planned', 'changed', 'other', 'private']) {
@@ -231,6 +359,17 @@ test('cross-process repair rediscovers skills for planned, changed and allowed p
   assert.deepEqual(prompt.skills.map(file => path.basename(path.dirname(file))).sort(), ['changed', 'other', 'planned']);
 });
 
+test('capacity diagnostics recognize provider codes without treating file paths or timings as limits', () => {
+  for (const text of ['RATE_LIMIT_EXCEEDED', 'HTTP/2 429', 'Your quota is exhausted', 'RESOURCE_EXHAUSTED']) {
+    assert.ok(isModelAtCapacityText(text), text);
+  }
+  for (const text of ['429 ms', 'quota remaining: 12', 'loaded C:/work/quota/config']) {
+    assert.equal(isModelAtCapacityText(text), false, text);
+  }
+  assert.ok(isCapacityError('usage limit'));
+  assert.equal(isCapacityError('ENOENT: C:/work/quota/config'), false);
+});
+
 test('SDK capacity, invalid JSON and nested invocations fail closed', async t => {
   const { task } = project(t);
   const deps = mock({ onRun() { throw new Error('429 quota exceeded'); } });
@@ -242,7 +381,7 @@ test('SDK capacity, invalid JSON and nested invocations fail closed', async t =>
   invalid.codex.startThread = () => ({ run: async () => ({ finalResponse: 'broken' }) });
   assert.equal((await runWorkflow(task, invalid)).status, 'failed');
   assert.equal(invalid.requests.length, 0);
-  for (const entry of [cli, fileURLToPath(new URL('../../gemini-worker/scripts/run-gemini.mjs', import.meta.url))]) {
+  for (const entry of [cli, fileURLToPath(new URL('../worker/run-gemini.mjs', import.meta.url))]) {
     const result = spawnSync(process.execPath, [entry], { windowsHide: true, encoding: 'utf8',
       env: { ...process.env, CODEX_GEMINI_CHILD: 'sdk' }, input: '{}' });
     assert.equal(result.status, 1);
@@ -254,8 +393,8 @@ test('SDK capacity, invalid JSON and nested invocations fail closed', async t =>
     const nested = mock();
     assert.match((await runWorkflow(task, nested)).reason, /Nested workflow/);
     assert.deepEqual(nested.calls, []);
-    assert.throws(() => runGemini({}, {}), /cannot delegate/);
-    const internal = await import('../../gemini-worker/scripts/run-gemini.mjs');
+    assert.throws(() => runWorkerOnce({}, {}), /cannot delegate/);
+    const internal = await import('../worker/run-gemini.mjs');
     await assert.rejects(internal.runGemini({ dryRun: true }, {}), /cannot delegate/);
   } finally {
     if (previous === undefined) delete process.env.CODEX_GEMINI_CHILD;
@@ -303,7 +442,7 @@ test('worker transport, non-clean outcomes, capacity and missing IDs never start
     [{ outcome: 'model_at_capacity', abortedReason: 'model_at_capacity' }, 'model_at_capacity'],
     [{ outcome: 'incomplete' }, 'failed'], [{ outcome: 'failed' }, 'failed'], [{ exitCode: 1 }, 'failed'],
     [{ sessionId: null }, 'failed'], [{ sessionId: '--last' }, 'failed'], [{ structuredOutput: {} }, 'failed'],
-    [{ abortedReason: 'user_interrupt' }, 'cancelled'], [{}, 'failed', 7],
+    [{ abortedReason: 'user_interrupt' }, 'cancelled'], [{}, 'failed', 7], [{ exitCode: undefined }, 'failed', null],
     [{ structuredOutput: { ...report, blockers: [blocker] } }, 'blocked']
   ];
   for (const [override, status, code = 0] of cases) {
@@ -467,8 +606,82 @@ test('only one competing desktop command consumes a pause even with identical wo
   const resume = { ...first.continuation, feedback: [finding] };
   const contenders = [mock(), mock()];
   const results = await Promise.all(contenders.map(deps => runWorkflow({ ...task, resume }, deps)));
-  assert.deepEqual(results.map(r => r.reason).sort(), ['review_passed', 'stale_continuation']);
+  assert.equal(results.filter(r => r.reason === 'review_passed').length, 1);
+  assert.ok(results.some(r => ['stale_continuation', 'workspace_busy'].includes(r.reason)));
+  assert.equal((await runWorkflow({ ...task, resume }, mock())).reason, 'stale_continuation');
   assert.equal(contenders.flatMap(deps => deps.requests).length, 1);
+});
+
+test('other workspaces and read-only tasks leave an acceptance valid, later write attempts supersede it', async t => {
+  const { task, cwd } = project(t);
+  const other = project(t);
+  const first = await runWorkflow(task, mock());
+  const read = { mode: 'delegate', action: 'analyze', cwd, goal: 'inspect' };
+  assert.equal((await runWorkflow(read, delegateMock())).status, 'completed');
+  assert.equal((await runWorkflow(other.task, mock())).status, 'ready_for_acceptance');
+  const accept = result => runWorkflow({ ...task, resume: { ...result.pause, ...acceptance } }, mock());
+  assert.equal((await accept(first)).status, 'accepted');
+  for (const outcome of ['failed', 'cancelled', 'ready_for_acceptance']) {
+    const old = await runWorkflow(task, mock());
+    const next = await runWorkflow(task, mock({ execute() {
+      if (outcome === 'failed') throw new Error('unknown write result');
+      if (outcome === 'cancelled') return { code: 1, result: { abortedReason: 'user_interrupt' } };
+    } }));
+    assert.equal(next.status, outcome);
+    assert.equal((await accept(old)).reason, 'superseded_write');
+    const repair = { ...old.continuation, feedback: [finding] };
+    assert.equal((await runWorkflow({ ...task, resume: repair }, mock())).reason, 'superseded_write');
+  }
+});
+
+test('a concurrent write blocks signing and dispatch until the workspace is released', async t => {
+  const { task } = project(t);
+  const first = await runWorkflow(task, mock());
+  const sign = { ...task, resume: { ...first.pause, ...acceptance } };
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const writer = runWorkflow(task, mock({ async execute() { started.resolve(); await release.promise; } }));
+  await started.promise;
+  try {
+    const deps = mock();
+    assert.equal((await runWorkflow(sign, deps)).reason, 'workspace_busy');
+    assert.equal((await runWorkflow(task, deps)).reason, 'workspace_busy');
+    assert.deepEqual(deps.requests, []);
+  } finally { release.resolve(); }
+  const latest = await writer;
+  assert.equal((await runWorkflow(sign, mock())).reason, 'superseded_write');
+  assert.equal((await runWorkflow({ ...task, resume: { ...latest.pause, ...acceptance } }, mock())).status, 'accepted');
+});
+
+test('missing write markers and legacy pauses cannot be accepted or replayed, but may be cancelled', async t => {
+  const { task } = project(t);
+  const { pause } = await runWorkflow(task, mock());
+  const data = JSON.parse(fs.readFileSync(path.join(directory, pause.checkpoint + '.json'), 'utf8'));
+  const marker = fs.readdirSync(directory).find(f => f.endsWith('.write') &&
+    fs.readFileSync(path.join(directory, f), 'utf8') === data.writeId);
+  fs.unlinkSync(path.join(directory, marker));
+  const deps = mock();
+  const resume = fields => runWorkflow({ ...task, resume: { ...pause, ...fields } }, deps);
+  assert.equal((await resume(acceptance)).reason, 'superseded_write');
+  delete data.writeId;
+  data.guardRun = randomUUID();
+  const checkpoint = digest([pause.workflowId, appThread, parseRequest(task).task, data, ...pause.plannedPaths]);
+  fs.writeFileSync(path.join(directory, checkpoint + '.json'), JSON.stringify(data), { flag: 'wx' });
+  assert.equal((await resume({ checkpoint, ...acceptance })).reason, 'unverifiable_write');
+  assert.equal((await resume({ checkpoint, feedback: [finding] })).reason, 'unverifiable_write');
+  assert.equal((await resume({ checkpoint, action: 'cancel' })).status, 'cancelled');
+  assert.deepEqual(deps.calls, []);
+});
+
+test('an interrupted resume consumes only the validated ticket and never dispatches', async t => {
+  const { task } = project(t);
+  const { pause } = await runWorkflow(task, mock());
+  const request = { ...task, resume: { ...pause, feedback: [finding] } };
+  const deps = { ...mock(), signal: AbortSignal.abort() };
+  await runWorkflow({ ...request, goal: 'wrong task' }, deps);
+  assert.ok(fs.existsSync(path.join(directory, pause.checkpoint + '.json')));
+  assert.equal((await runWorkflow(request, deps)).status, 'cancelled');
+  assert.equal((await runWorkflow(request, mock())).reason, 'stale_continuation');
+  assert.deepEqual(deps.calls, []);
 });
 
 test('a late workspace change or an in-repository checkpoint cannot be handed off for acceptance', async t => {
@@ -601,6 +814,70 @@ function delegateMock(handle) {
   };
 }
 
+test('read-only workflow prompts keep the brief, review target, schema and permission boundaries', () => {
+  // Compare the actual stdin content, excluding AGY's separate JSON Schema argument.
+  for (const [action, goal, review, session, reply, original] of [
+    ['analyze', '分析这个项目', undefined, undefined, undefined, 2026],
+    ['review', '点评最近一次提交', { commit: 'HEAD' }, undefined, undefined, 2341],
+    ['review', '点评最近一次提交', { commit: 'HEAD' }, 'mock-session', '请解释第二点', 2075]
+  ]) {
+    const task = { mode: 'delegate', action, goal, review, cwd: process.cwd() };
+    const req = workerRequest(task, null, [], session, [], reply);
+    const { args, settings, stdinPayload, effort } = buildGeminiInvocation(req, {});
+    const prompt = JSON.parse(stdinPayload).message.content;
+    assert.ok(prompt.length <= original * 0.6, [req.mode, prompt.length]);
+    assert.ok(prompt.includes(goal));
+    if (reply) assert.ok(prompt.includes(reply));
+    if (review && !session) assert.match(prompt, /git show HEAD/);
+    if (review && session) assert.ok(prompt.includes(JSON.stringify(review)));
+    assert.doesNotMatch(prompt, /"skills":|implement, test|to the lead|protectedFiles/);
+    assert.match(prompt, /AGENTS\.md.*non-recursive skills/);
+    assert.match(prompt, /Never expand permissions, delegate, invoke workflows/);
+    assert.match(prompt, /read-only.*Use Git only for inspection/);
+    assert.match(prompt, /Run each Git command directly.*cmd \/c/);
+    assert.match(prompt, /blocked with questions/);
+    assert.match(prompt, /actual checks with exit codes/);
+    assert.equal(effort, action === 'review' ? 'high' : 'medium');
+    assert.ok(req.readOnly && req.keepSkills && req.progress && !req.rawPrompt);
+    assert.ok(args.includes('--sandbox'));
+    assert.ok(!args.includes('--model') && !args.includes('accept-edits'));
+    assert.equal(settings.allowNonWorkspaceAccess, false);
+    for (const deny of ['write_file(*)', 'edit_file(*)', 'command(codex)', 'command(agy)', 'mcp(*)']) {
+      assert.ok(settings.permissions.deny.includes(deny));
+    }
+    assert.ok(settings.permissions.deny.some(r => r.includes('workflow')));
+    assert.deepEqual(JSON.parse(args[args.indexOf('--json-schema') + 1]).required, ['status', 'message', 'questions', 'checks']);
+  }
+});
+
+test('analysis effort is explicit, validated and bound to the original task across follow-ups', async t => {
+  const { cwd, task } = project(t);
+  const read = { mode: 'delegate', action: 'analyze', cwd, goal: 'Locate the entry point', effort: 'low' };
+  const deps = delegateMock();
+  for (const input of [{ ...read, effort: 'xhigh' }, { ...read, effort: null }, { ...read, action: 'review' },
+    { ...task, effort: 'low' }, { ...task, mode: 'delegate', action: 'execute', effort: 'high' }]) {
+    assert.equal((await runWorkflow(input, deps)).status, 'failed');
+  }
+  assert.deepEqual(deps.calls, []);
+  const first = await runWorkflow(read, deps);
+  const resume = { ...first.continuation, message: 'Explain the caller' };
+  assert.equal((await runWorkflow({ ...read, effort: 'high', resume }, deps)).reason, 'stale_continuation');
+  assert.equal((await runWorkflow({ ...read, resume }, deps)).status, 'completed');
+  assert.equal((await runWorkflow({ ...read, effort: 'high' }, deps)).status, 'completed');
+  assert.deepEqual(deps.calls.map(req => buildGeminiInvocation(req, {}).effort), ['low', 'low', 'high']);
+  for (const mode of ['delegate', 'collaborate']) {
+    for (const session of [undefined, 'original']) {
+      const req = workerRequest({ ...task, mode, action: 'execute' }, plan, [], session);
+      const { args, effort, stdinPrompt } = buildGeminiInvocation(req, {});
+      assert.equal(effort, null);
+      assert.ok(!args.includes('--effort') && !args.includes('--model'));
+      assert.ok(args.includes('accept-edits'));
+      assert.match(stdinPrompt, /self-review/i);
+      assert.ok(stdinPrompt.includes(task.goal));
+    }
+  }
+});
+
 test('delegate analyze and commit review remain read-only on follow-up and never call the SDK', async t => {
   const { cwd } = project(t);
   for (const action of ['analyze', 'review']) {
@@ -638,6 +915,21 @@ test('delegate analyze and commit review remain read-only on follow-up and never
     const raw = fs.readFileSync(path.join(directory, next.continuation.checkpoint + '.json'), 'utf8');
     for (const text of [task.goal, resume.message, delegated.message, 'user.txt']) assert.ok(!raw.includes(text));
   }
+});
+
+test('read-only handoff blocks late workspace drift without scheduling another provider', async t => {
+  const { cwd, write } = project(t);
+  const task = { cwd, mode: 'delegate', action: 'analyze', goal: 'Inspect this project' };
+  const deps = delegateMock();
+  deps.progress = event => {
+    if (event.stage === 'inspect' && event.type === 'stage_completed') write('user.txt', 'changed after inspection');
+  };
+  const result = await runWorkflow(task, deps);
+  assert.equal(result.reason, 'workspace_changed');
+  assert.deepEqual(result.changedFiles, ['user.txt']);
+  assert.equal(result.continuation, undefined);
+  assert.equal(deps.calls.length, 1);
+  assert.equal(deps.sdkCalls, 0);
 });
 
 test('delegate execute relays questions and replies with the same authorization, no review or automatic repair', async t => {
@@ -755,6 +1047,16 @@ test('streamed SDK activity and Worker summaries preserve source, order, rounds 
     return { id, run() { assert.fail('Do not replay a stream'); },
       async runStreamed(prompt, { signal, outputSchema }) {
         assert.match(prompt, /Never delegate/);
+        assert.match(prompt, /Do not recalculate fingerprints/);
+        assert.match(prompt, /investigate workflow internals to verify the baseline/);
+        if (outputSchema.properties.steps) {
+          assert.match(prompt, /Leave detailed investigation, implementation and testing to Gemini/);
+          assert.doesNotMatch(prompt, /git diff/);
+        } else {
+          assert.match(prompt, /git status, git diff and git diff --cached/);
+          assert.match(prompt, /critical counterexamples/);
+          assert.match(prompt, /Stop when evidence is sufficient/);
+        }
         assert.ok(signal instanceof AbortSignal);
         assert.ok(outputSchema.required.includes(responses.length === 3 ? 'steps' : 'findings'));
         const response = responses.shift();
@@ -764,20 +1066,35 @@ test('streamed SDK activity and Worker summaries preserve source, order, rounds 
           yield { type: 'item.completed', item: { ...item, status: 'completed', aggregated_output: secret } };
           yield { type: 'item.completed', item: { type: 'reasoning', text: secret } };
           yield { type: 'item.completed', item: { id: 'tool-2', type: 'mcp_tool_call', arguments: secret } };
+          yield { type: 'item.completed', item: { id: 'tool-2', type: 'mcp_tool_call', status: 'failed', error: secret } };
+          yield { type: 'item.completed', item: { ...item, id: 'tool-3', exit_code: 1 } };
+          yield { type: 'item.completed', item: { ...item, id: 'tool-3', status: 'failed', exit_code: 1 } };
           yield { type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: secret } };
           yield { type: 'item.completed', item: { type: 'agent_message', phase: 'final_answer', text: JSON.stringify(response) } };
-          yield { type: 'turn.completed', usage: { input_tokens: 42, output_tokens: 13, extra: secret } };
+          yield { type: 'turn.completed', usage: { input_tokens: 42, output_tokens: 13, cached_input_tokens: 30,
+            reasoning_output_tokens: 4, cache_write_input_tokens: 3, extra: secret } };
         })() };
       } };
   };
   deps.worker = (request, { activity }) => {
+    activity({ events: 10, toolCalls: 2, toolFailures: 1, payload: secret });
     activity({ events: 11, toolCalls: 3, elapsedMs: 12, idleMs: 1, payload: secret, tool: secret, status: secret });
-    return { code: 0, result: { ...completed, usage: { total_tokens: 23, unknown: secret }, toolCalls: 3 } };
+    return { code: 0, result: { ...completed, usage: { total_tokens: 23, thinking_tokens: 2,
+      cache_read_tokens: 10, unknown: secret }, toolCalls: 3, toolFailures: 1 } };
   };
   const result = await runWorkflow(task, deps);
   assert.equal(result.status, 'ready_for_acceptance', JSON.stringify(result));
   assert.deepEqual(result.usage.sdk.map(s => s.threadId), ids);
   assert.equal(ids.length, 3);
+  assert.ok(!JSON.stringify(result).includes(secret));
+  assert.deepEqual(result.usage.sdk.map(s => s.round), [0, 1, 2]);
+  assert.deepEqual(result.usage.sdk[0].usage, { input_tokens: 42, output_tokens: 13, cached_input_tokens: 30,
+    reasoning_output_tokens: 4, cache_write_input_tokens: 3 });
+  assert.deepEqual(result.usage.gemini[0].usage, { total_tokens: 23, thinking_tokens: 2, cache_read_tokens: 10 });
+  assert.deepEqual(result.metrics.stages.filter(row => row.source !== 'workflow')
+    .map(row => [row.stage, row.round, row.toolCalls, row.toolFailures]), [
+    ['plan', 0, 3, 2], ['execute', 1, 3, 1], ['review', 1, 3, 2], ['execute', 2, 3, 1], ['review', 2, 3, 2]
+  ]);
   const events = deps.events;
   assert.ok(!JSON.stringify(events).includes(secret));
   assert.ok(!JSON.stringify(events).includes(task.goal));
@@ -805,7 +1122,7 @@ test('streamed SDK activity and Worker summaries preserve source, order, rounds 
 
 test('incomplete, invalid, cancelled and overloaded SDK streams stop without fallback dispatch', async t => {
   const { task } = project(t);
-  for (const [kind, status] of [['incomplete', 'failed'], ['invalid', 'failed'], ['error', 'failed'],
+  for (const [kind, status] of [['incomplete', 'failed'], ['no-answer', 'failed'], ['invalid', 'failed'], ['error', 'failed'],
     ['capacity', 'model_at_capacity'], ['abort', 'cancelled']]) {
     const controller = new AbortController();
     const deps = mock();
@@ -813,11 +1130,14 @@ test('incomplete, invalid, cancelled and overloaded SDK streams stop without fal
       run() { deps.calls.push('replay'); },
       async runStreamed(_, { signal }) {
         return { events: (async function* () {
+          yield { type: 'item.completed', item: { id: 'a', type: 'command_execution', exit_code: 2 } };
           if (kind === 'capacity') yield { type: 'turn.failed', error: { message: '429 quota exceeded' } };
           if (kind === 'error') yield { type: 'error', message: 'stopped' };
           if (kind === 'abort') { controller.abort(); assert.equal(signal.aborted, true); }
-          yield { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(kind === 'invalid' ? {} : plan) } };
-          if (kind !== 'incomplete') yield { type: 'turn.completed' };
+          if (kind !== 'no-answer') {
+            yield { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(kind === 'invalid' ? {} : plan) } };
+          }
+          if (kind !== 'incomplete') yield { type: 'turn.completed', usage: { input_tokens: 37 } };
         })() };
       }
     });
@@ -826,6 +1146,9 @@ test('incomplete, invalid, cancelled and overloaded SDK streams stop without fal
     assert.deepEqual(deps.calls, []);
     assert.equal(deps.events.at(-1).type, status);
     assert.equal(result.continuation, undefined);
+    assert.equal(result.metrics.stages.at(-1).toolFailures, 1);
+    assert.deepEqual(result.usage.sdk[0].usage, ['invalid', 'no-answer'].includes(kind) ? { input_tokens: 37 } : null);
+    assert.equal(result.metrics.agyStarts, 0);
   }
 });
 
@@ -852,10 +1175,10 @@ test('delegate cancellation awaits cleanup and never issues a continuation for l
 
 test('only the desktop launcher may start production providers and neither child can start a workflow', async t => {
   const { task } = project(t);
-  const { runGemini: internal } = await import('../../gemini-worker/scripts/run-gemini.mjs');
+  const { runGemini: internal } = await import('../worker/run-gemini.mjs');
   await assert.rejects(internal({}), /Internal Worker/);
   assert.match((await runWorkflow(task, { progress() {} })).reason, /desktop workflow/);
-  assert.throws(() => runGemini(task, {}), /desktop workflow/);
+  assert.throws(() => runWorkerOnce(task, {}), /desktop workflow/);
   const env = { ...process.env };
   delete env.CODEX_GEMINI_CHILD;
   const direct = spawnSync(process.execPath, [cli, '--codex-turn', appThread, randomUUID()], {
@@ -888,14 +1211,14 @@ test('worker bridge passes desktop IDs only as arguments, streams progress and d
   ].join('\n'));
   const stderr = new PassThrough();
   const opts = { threadId: randomUUID(), turnId: randomUUID(), signal: new AbortController().signal, stderr };
-  const response = await runGemini({ cwd: task.cwd, prompt: '中文' }, opts, file);
+  const response = await runWorkerOnce({ cwd: task.cwd, prompt: '中文' }, opts, file);
   assert.equal(response.code, 3);
   assert.equal(response.result.input.prompt, '中文');
   assert.deepEqual(response.result.args, ['--codex-turn', opts.threadId, opts.turnId]);
   assert.match(stderr.read().toString(), /progress/);
   assert.throws(() => launch({}, task), /metadata/);
   fs.writeFileSync(file, "console.log('not JSON')");
-  await assert.rejects(runGemini(task, opts, file), /Invalid Worker JSON/);
+  await assert.rejects(runWorkerOnce(task, opts, file), /Invalid Worker JSON/);
 });
 
 test('Windows interrupt reaches a real SDK with a dummy executable and a bound Worker, without leaking descendants', windows, async t => {

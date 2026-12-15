@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { bindWorkerJob } from '../../../shared/worker/job.mjs';
-import { turnGuard } from './guard.mjs';
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
@@ -19,7 +18,7 @@ export function interruptMarker(threadId, turnId) {
 // Persisted Codex threads also record their final turn status. This optional
 // index is version-specific; absence, contention or an unknown schema is never
 // evidence that the user cancelled. Do not open the transcript.
-function interruptedTurn(threadId, turnId) {
+function interruptedTurn(threadId) {
   const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
   const file = path.join(home, 'thread_history_1.sqlite');
   if (!fs.existsSync(file)) return;
@@ -29,7 +28,7 @@ function interruptedTurn(threadId, turnId) {
     db = new DatabaseSync(file, { readOnly: true });
     const status = db.prepare('SELECT status FROM thread_turns WHERE thread_id = ? AND turn_id = ?');
     process.once('exit', () => db.close());
-    return () => {
+    return turnId => {
       try { return status.get(threadId, turnId)?.status === 'interrupted'; }
       catch { return false; }
     };
@@ -55,8 +54,7 @@ export function bindCodexTurn(args, onInterrupt) {
   // cancellation markers in place for other workers and late starts.
   const dir = path.dirname(path.dirname(marker));
   fs.mkdirSync(dir, { recursive: true });
-  const interrupted = interruptedTurn(threadId, turnId);
-  const guard = turnGuard(threadId, turnId);
-  const job = bindWorkerJob('Codex', () => fs.existsSync(marker) || guard.cancelled() || interrupted?.(), onInterrupt);
-  return { ...job, guard };
+  const wasInterrupted = interruptedTurn(threadId);
+  const job = bindWorkerJob('Codex', () => fs.existsSync(marker) || wasInterrupted?.(turnId), onInterrupt);
+  return { ...job, wasInterrupted };
 }

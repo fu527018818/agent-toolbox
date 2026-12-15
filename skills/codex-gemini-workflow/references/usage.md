@@ -11,6 +11,10 @@
 - `@gemini 实现这个功能`、`修复这个问题` 默认走 `collaborate/execute`。桌面先确定方案、边界、检查和验收标准。只读请求不能填成协作写入。显式要求协作但只允许分析时，先澄清支持的组合。
 - `继续刚才的任务` 使用原任务和最近一次凭据。换模式、切换任务或变更授权需重新核实现场和权限，不能借续接改动原范围。撤销授权立即停止。
 
+合并同一目标下可以一起回答的只读问题，保留用户原话、点评范围和限制。例如，“找出入口、梳理调用关系并解释取消如何传递”可以发一次 `analyze`。不要跨仓库或权限合并，不为已知的关联问题逐条启动新会话。
+
+仅 `delegate/analyze` 接受可选的 `effort`。简单定位可选 `"low"` 或 `"medium"`，常规项目分析默认 `"medium"`，复杂方案比较可选 `"high"`。点评固定 `"high"`。只读追问原样带回初始任务，沿用最初的设置。实现和返工不传 `effort`，保留 AGY 当前设置。脚本不推断问题难度，不自动切换模型或降级重试。
+
 ## 从 Node REPL 启动
 
 只导入真实路径下的 `scripts/desktop.mjs`。由启动器读取当前 `nodeRepl.requestMeta["x-codex-turn-metadata"]` 的 `thread_id` 和 `turn_id`，再启动 `workflow.mjs`。任务通过 stdin 传入一份 UTF-8 JSON。禁用直接调用 AGY、执行内部 Worker、导入底层 `runGemini()` 及临时包装脚本等旁路。入口标记、子会话检查和权限校验用于防误调用，普通 Node 模块与环境变量无法隔离同权限的本机代码。
@@ -28,7 +32,7 @@ const cwd = "D:/code/example"
 ```js
 const task = { mode: "delegate", action: "review", cwd,
   goal: "点评最近一次提交", review: { commit: "HEAD" } }
-// 只读分析可改用 { mode: "delegate", action: "analyze", cwd, goal: "分析这个项目" }
+// 简单定位可改用 { mode: "delegate", action: "analyze", cwd, goal: "找出 CLI 入口", effort: "low" }
 ```
 
 全权委托写入必须传 `authorized: true`、允许路径及原始基线。用户已有的 `decisions`、`excludedPaths`、`acceptance`、`checks` 可一并传递，省略时默认空数组。不得自行扩大范围或追加技术要求。
@@ -81,15 +85,62 @@ nodeRepl.write({ code, result })
 
 仅 `completed`、`ready_for_acceptance` 和桌面明确签收后的 `accepted` 返回退出码 0，完整结论以 `result.status` 为准。
 
+## 协作中的进程复用
+
+桌面调用方式不变。默认情况下，只读分析、点评和全权委托每次启动仍只派发一次（仅 Windows 显式传入 `{ reuse: true }` 的 `delegate/analyze` 启用同回合只读进程复用，见下节）。协作规划通过并完成写入前检查后，工作流才启动 Worker 和 AGY。SDK 审查期间二者保持空闲，仍占一个 Gemini 并发名额。只有明确的 `rework` 才会触发下一条请求，最多五轮。每轮单独报告活动和检查结果。
+
+复用仅限同一次 `workflow.mjs` 运行、同一 App 线程和回合、同一任务、工作目录及授权。工作流等待本轮完整结果，再独立检查 Git 和审查。进程意外退出、会话变化、结果不完整或无法确认正常关闭时，不启动替代进程、不自动重放、不颁发续接凭据。核实已写入文件和实际进程状态后再处理。
+
+桌面决策、人工核查、最终验收或任务结束前，工作流关闭进程并回收子进程。之后即便仍在同一回合，显式返工也会新建进程，以原 `sessionId` 恢复会话，累计轮次不变。仅签收或取消暂停不会启动 AGY。
+
+## 只读分析的同回合进程复用
+
+仅在 Windows 上显式调用 `workflow.launch(nodeRepl.requestMeta, task, { reuse: true })` 且任务为只读 `delegate/analyze` 时启用。可选 `idleTimeoutMs` 须为 `1` 到 `120000` 之间的整数，默认 `120000`（120 秒）。`delegate/review`、`delegate/execute`、`collaborate/execute` 以及未传 `{ reuse: true }` 的调用均保持原单次或协作语义。
+
+```js
+const run1 = workflow.launch(nodeRepl.requestMeta, task, { reuse: true })
+// 按事件等待并读取结果
+const { result: first } = await run1.finished
+
+// 同一回合内带原任务（含原 effort）和最新 continuation 连续追问，复用同一 Worker 与 AGY
+const run2 = workflow.launch(nodeRepl.requestMeta, {
+  ...task, action: "resume", resume: { ...first.continuation, message: userReply }
+}, { reuse: true })
+const { result: second } = await run2.finished
+
+// 不再追问时主动释放空闲进程（幂等）
+await run2.close()
+```
+
+- **复用条件与隔离**：同一桌面进程最多缓存一个空闲只读工作流进程。连续追问必须同时匹配同一桌面进程、同一 `thread_id` 与 `turn_id`、同一真实目录、同一任务与 `effort`（`low`/`medium`/`high`，缺省按原任务固定），以及最新完整的一次性 `continuation`。底层 Worker 核对固定配置、轮次递增、会话 ID 与 `sessionReadOnly`，绝不与可写权限混用。
+- **进程与会话生命周期**：仅当本轮返回 `completed` 且签发了有效的新 `continuation` 时才保留空闲进程；空闲期间仍占一个 Gemini 并发名额。空闲计时仅在请求之间生效，活跃请求进行中不会超时。跨回合、空闲到期、发起新的可复用首问、不带 `{ reuse: true }` 续接或提交 `resume.action: "cancel"` 都会关闭旧空闲进程；只要凭据仍有效且尚未消费，单次路径仍按原 `sessionId` 恢复同一 Gemini 会话。
+- **`close()` 与 `cancel()` 区别**：`await run.close()` 是幂等的优雅关闭；若该轮仍在执行，会先等待当前请求返回完整结果，再关闭空闲工作流、Worker 与 AGY；若后续轮次已接管同一进程，旧句柄的 `close()` 不会影响新轮次。`run.cancel()` 会立即中断当前活跃请求、消费待处理凭据并终止整棵进程树。所有 `launch` 返回的句柄均提供 `close()`，单次路径上为空操作。
+- **不自动重发边界**：只有在向空闲进程发送请求之前确定无法复用（如空闲已到期、跨回合、任务/effort 或凭据不匹配、非 `delegate/analyze`）时，才走原单次路径。一旦尝试向复用进程派发请求，遇到 IPC 发送错误、断连、空闲竞态关闭、进程异常退出或 Worker 故障时一律失败关闭并清理资源，不颁发新凭据，绝不自动重发或故障切换。
+- **计量口径**：首问记 `metrics.agyStarts: 1, agyReuses: 0`，复用追问记 `metrics.agyStarts: 0, agyReuses: 1`；每轮独立报告事件序列与 `usage.gemini` 增量，不调用 Codex SDK。
+
 ## 停止与取消
 
-用户撤销授权时调用 `run.cancel()` 并等待 `run.finished`。桌面端中断依赖已信任的[共享 Interrupt Hook](../../claude-consult/hooks.example.json)、本回合已启用的守卫中断钩子或持久会话的可用索引。确认进程退出，检查已写文件。强制结束可能没有最终 JSON。如果无法确认上次写入是否完成，检查 Git 和进程，向用户说明现场。禁止重新发送原请求或自动续跑。
+Windows PowerShell 宿主按[共享中断配置](../../../README.md#windows-停止联动)取得本机绝对路径命令并检查信任状态。用户撤销授权时调用 `run.cancel()` 并等待 `run.finished`。桌面端中断依赖已信任的[共享 Interrupt Hook](../../claude-consult/hooks.example.json)或持久会话的可用索引。确认进程退出，检查已写文件。强制结束可能没有最终 JSON。如果无法确认上次写入是否完成，检查 Git 和进程，向用户说明现场。禁止重新发送原请求或自动续跑。
 
-每个受管进程使用独立的 Windows Job Object。外层脚本每 200 毫秒检查本回合的取消标记，并在各阶段之间复查。持久会话还会尝试从 `thread_history_1.sqlite` 只读查询本回合的 `interrupted` 状态，此备用方式依赖本机表结构。临时会话需要可用的中断钩子。取消会向 SDK 传递 AbortSignal，或结束正在写入的子进程。不要按进程名批量结束其他任务。
+每个受管进程使用独立的 Windows Job Object。外层脚本每 200 毫秒检查本回合的取消标记，并在各阶段之间复查。持久会话还会尝试从 `thread_history_1.sqlite` 只读查询本回合的 `interrupted` 状态，此备用方式依赖本机表结构。临时会话需要可用的中断钩子。取消或桌面 IPC 断开会向 SDK 传递 AbortSignal，并关闭本次运行的 Worker、AGY 及子进程，包括审查期间处于空闲状态的进程。不要按进程名批量结束其他任务。
 
 ## 续接和验收
 
 每次有效调用返回 `mode`、原始 `action`、`workflowId`、`status`、`stage`、`reason`、`roundsUsed`、`sessionId`、`changedFiles`、`checks`、`evidence`、`unresolved`、本次耗时和本次进程分开的 `usage.sdk`、`usage.gemini`。首次执行算第 1 轮。协作模式的第 5 轮仍审查，只有 SDK 确认通过且证据完整才进入桌面验收。
+
+### 运行统计
+
+`run.finished` 中的 `result.durationMs` 是工作流进程内总耗时。`result.metrics` 和 `result.usage` 只覆盖这次启动。跨进程比较时按 `workflowId` 归组，分别保存每次返回的统计，不要把累计的 `roundsUsed` 相加。
+
+| 字段 | 口径 |
+| --- | --- |
+| `metrics.stages[]` | 按执行顺序给出 `stage`、`source`、`round`、`elapsedMs`。规划为第 0 轮。耗时包含本节点的准备、等待和检查。进程启动、关闭及暂停交接等开销可能不在节点内。 |
+| `toolCalls`、`toolFailures` | 模型阶段按 SDK 工具项 ID 或 Gemini 步骤序号去重。失败指观察到工具错误、失败状态或命令非零退出。一次工具调用可能执行多条命令，不能据此推算模型请求数。 |
+| `metrics.implementationRounds`、`metrics.reworkRounds` | 本次实际派发的协作首轮和后续轮数。预检阻塞不计入。委托模式两项均为 0。 |
+| `metrics.agyStarts`、`metrics.agyReuses` | AGY 进程成功启动次数、向同一进程追加请求次数。暂停后用原会话启动新进程计为启动。 |
+| `usage.sdk[]`、`usage.gemini[]` | 按轮次对应规划、审查或执行阶段。保留提供方报告的输入、缓存读写、输出、推理或思考及总量字段。不要把缓存或推理数再次加进总量。 |
+
+中断或失败时只保留已观测数据。缺失字段或 `null` 表示不可用。心跳提供累计快照，不要累加。统计中不含工具参数、命令正文、对话或源码，不写入续接凭据。
 
 ### 全权委托的结果与追问
 
@@ -103,27 +154,6 @@ nodeRepl.write(await followup.waitForEvent())
 ```
 
 `userReply` 取用户实际回复。顶层 `action: "resume"` 继承凭据中的原始 `taskAction` 和模式，底层沿用原 Gemini 会话。不能只传会话 ID。撤销时将 `message` 替换成 `action: "cancel"`。不得将协作的 `resume.action` 决策或验收指令用于委托。
-
-#### 同回合只读追问复用（可选）
-
-仅在 Windows 的同一个存活 Node REPL、同一 `thread_id` 与 `turn_id`、同一工作区和同一 `delegate/analyze` 任务内，可显式传入 `{ reuse: true }` 复用当前受管只读 AGY 进程，减少连续追问的冷启动开销。不传选项、`delegate/review`、全部写入、跨任务或过期凭据仍走原单次启动。
-
-```js
-const run = workflow.launch(nodeRepl.requestMeta, task, { reuse: true })
-const { result } = await run.finished
-const followup = workflow.launch(nodeRepl.requestMeta, {
-  ...task, action: "resume", resume: { ...result.continuation, message: userReply }
-}, { reuse: true })
-const { result: next } = await followup.finished
-await followup.close() // 追问结束可提前释放空闲进程；旧句柄 close() 不会影响后续活动请求
-```
-
-- 进程内最多缓存一条空闲链，空闲 120 秒自动退出并释放并发槽位（不会中断进行中的请求）。仅当结果 `status === "completed"` 且携带最新 `continuation` 时保留复用。
-- 仅在复用链已明确不可用（如空闲超时或空闲 AGY 自退出）、且尚未消费一次性凭据、尚未提交给 AGY 时，追问才允许回退一次单次冷启动，最多发送一次；若已发送、状态不明、已取消或校验失败（如工作区漂移、凭据失效），严禁重放或回退。
-- 以 `result.processReused`（及 `result.worker.processReused`）判断真实复用状态：首轮新建进程为 `false`，热复用追问为 `true`；回退单次启动时不带该标记。
-- 复用链中的 `usage` 与 `numTurns` 标注为 `session_cumulative`（会话累计口径），不得将各轮数值直接相加。
-- `close()` 会等待当前进行中的追问实际完成及旧链退出（即使先调用 `close()`、随后收到 `idle_closed` 并切换冷启动，也不会在冷请求完成前提前返回）；空闲时调用会立即关闭并释放槽位，旧句柄的 `close()` 不会影响后续活动请求。
-- 显式 `cancel()` 具有有界收尾：若子进程保持 IPC 连接却不响应取消，宽限期后会终止直接持有的存活子进程并结束等待，不给正常长任务增加运行上限。取消、中断、断连、容量告警、工作区漂移、权限拒绝或发送后失败会立即终止并清理进程，绝不自动重发；需先核实状态再由用户决定是否重新发起。
 
 ### 协作状态和通用停止条件
 
@@ -141,8 +171,8 @@ LangGraph 在协作模式正常返工时连续执行。需要桌面介入时调�
 - `workflowId` 是图线程 UUID。它与 App 的 `thread_id`、`turn_id`、SDK 各次的 `usage.sdk[].threadId` 和 Gemini 的 `sessionId` 分开使用。续接必须留在同一 App 线程，每次都从当前请求读取真实回合 ID。
 - 协作 `pause` 包含 `mode`、`taskAction`、`workflowId`、`sessionId`、`roundsUsed` 和 `checkpoint`。还有写入轮次时同时返回 `continuation`。第五轮审查通过仅返回 `pause`，允许验收或取消。规划时还没有 Gemini 会话，`sessionId` 为 `null`，已用轮次为 0。
 - 已有实施计划时，桌面端收到的凭据还包含 `plannedPaths`。续接时请原样展开整份凭据，删改计划路径会导致校验失败。返工会根据原计划路径、Git 实际变更和授权路径重新查找子目录中的 Skill。排除项和已有修改仍受保护，计划路径不会扩大写入权限，也不会写入临时检查点文件。
-- 仅安全暂停点会写入系统临时目录 `agent-toolbox-workflows-<用户目录摘要>`。文件只含 LangGraph 继续调度所需的元数据、轮次、Gemini 会话 ID、工作区摘要和原回合及守卫标识。无工作流数据库或常驻服务。任务、源码、报告、凭据及完整历史不写入检查点。
-- 脚本重新核对授权、任务、工作区、会话、守卫和轮次，在真正恢复前消费一次性文件。文件被清理、重复请求、进程异常退出、工作区漂移或无法确认上次写入时先核实现场。不能用重新启动首轮的方式绕过限制。升级前的空标记无法用于新图。
+- 安全暂停点保存在系统临时目录 `agent-toolbox-workflows-<用户目录摘要>`。文件只含 LangGraph 继续调度所需的元数据、轮次、Gemini 会话 ID、工作区摘要和原回合及写入标识。无工作流数据库或常驻服务。任务、源码、报告、凭据及完整历史不写入检查点。
+- 脚本重新核对授权、任务、工作区、会话、最新写入和轮次，在真正恢复前消费一次性文件。文件被清理、重复请求、进程异常退出、工作区漂移或无法确认上次写入时先核实现场。不能用重新启动首轮的方式绕过限制。同一 Git 工作区的可写任务和签收共用临时目录中的独占锁。遇到 `workspace_busy` 时先核实正在执行的任务。每次派发写入前更新该工作区的随机标识。后续写入即使失败或最终文件相同，也会使旧凭据失效（`superseded_write`）。只读和其他工作区互不影响。
 
 ### 返回原会话返工
 
@@ -175,9 +205,7 @@ const nextTask = { ...task, decisions: [...task.decisions, ...decisions] }
 
 ### 完成或取消暂停
 
-`guardActive` 表示本回合已由注册钩子登记。单独核对 Stop 是否受信任并启用。按[守卫说明](#验收守卫)提交独立检查证据，或如实登记阻塞。脚本只登记 SDK 审查状态，永不代签。未启用时由桌面端直接给出独立核验结论。
-
-只有桌面端独立复核通过，且启用守卫时已对写入所属回合完成下节的签收，才可用真实的 `diff` 和 `checks` 结束图。该操作不启动模型，也不会替桌面端向守卫提交证据。启用守卫时两项内容须与已登记的证据一致。
+只有 `ready_for_acceptance` 才能签收。桌面端独立复核后，用 `diff` 说明实际变更及核查范围，`checks` 写明复验命令和结果，或无自动检查时的人工复验过程及结论。两项去除首尾空白后各至少 8 个字符。脚本核对暂停类型、最新写入、工作区和字段格式，证据真实性由桌面负责。提交一次即可，无需启动模型。仅返回 `accepted` 时报告签收。无法复核时列明阻塞原因，禁止代填。
 
 ```js
 const closed = workflow.launch(nodeRepl.requestMeta, {
@@ -188,17 +216,12 @@ nodeRepl.write(await closed.finished)
 
 暂停期间用户撤销授权时，改用 `resume: { ...result.pause, action: "cancel" }`。这会消费检查点并返回 `cancelled`，保留文件修改。若此前回合已有取消标记，换回合重启也不会恢复写入。两种情况下都会重新扫描 Git，`changedFiles` 列出相对原基线的当前差异，可能包含暂停后其他人做的修改。扫描失败时会在 `unresolved` 中说明原因，此时不能根据空列表推断工作区没有变更。
 
-## 验收守卫
+## 从旧版升级
 
-可选。将[示例配置](../../gemini-worker/guard.example.json)的命令组按事件合并到 `$CODEX_HOME/hooks.json`，保留其他钩子。按工具箱真实路径填写命令，并在 Codex 设置中检查信任及启用状态。`UserPromptSubmit` 登记回合，`Interrupt` 标记中断，`Stop` 只在协作写入缺少验收结论时纠偏一次。守卫分开记录两种模式的写入。只读委托不影响验收，委托写入无需独立审查或签收，同一工作区后续写入使旧验收失效。中断、容量耗尽或 `stop_hook_active` 时跳过纠偏。系统临时目录仅保留运行标识、状态和证据摘要。
+Gemini Worker 已随 `codex-gemini-workflow` 一起安装在技能内的 `worker/` 目录。桌面调用方式不变。升级安装仅清理直接指向本仓库旧 `skills/gemini-worker` 路径的链接，包括目标已移走的链接。个人目录和指向其他仓库的链接均保留。
 
-仅协作模式下，桌面端独立核对最新写入后，在 REPL 中用实际差异和复验结果填写 `diff`、`checks`。使用最后一次写入所属回合的真实元数据及最新结果中的会话 ID。下面示例在该回合内执行。只有 SDK 已审查通过且写入进程已退出才允许签收，后续写入使旧验收失效。
+专用验收 Hook 已移除。宿主结束回合时不再自动提醒补签，也不再返回 `guardActive`。桌面端直接按上节完成一次签收。旧版写入凭据缺少可核实的写入标识时返回 `unverifiable_write`，仅可取消。先检查已有文件和上次执行结果，禁止重放。
 
-```js
-const decision = workflow.recordDecision(nodeRepl.requestMeta, {
-  sessionId: result.sessionId, diff, checks
-})
-nodeRepl.write(decision)
-```
+若曾手动安装，获得授权后在 `$CODEX_HOME/hooks.json` 中按脚本路径清理。仅移除指向 `gemini-worker/scripts/codex-guard-hook.mjs` 的命令。检查 `UserPromptSubmit`、`Stop`、`Interrupt`，更早的配置还可能在 `PreToolUse` 和 `SessionEnd` 中登记。保留同一事件下的其他命令，不要删除整个事件。
 
-确认返回 `{"accepted":true}`。如写入后确有阻塞，将第二个参数改为 `{ reason }` 并说明具体原因。返回 `{"blocked":true}` 只表示登记了阻塞。中断后不要签收。
+`claude-consult/scripts/interrupt.ps1` 属于共享停止机制。经授权升级时，用[共享中断配置](../../../README.md#windows-停止联动)生成的 `Interrupt` 和 `SessionEnd` 命令替换原有共享命令，避免重复注册。重新检查信任和启用状态。安装器不会改动本机配置。

@@ -34,7 +34,7 @@ export function stop(status, reason, unresolved = []) {
   return { status, reason, unresolved };
 }
 
-export function resultOf(state) {
+export function resultOf(state, workerExit) {
   const { stage, roundsUsed, sessionId, changedFiles, usage, status, reason, unresolved,
     workerResult, report, assessment } = state;
   const output = { stage, roundsUsed, sessionId, changedFiles, checks: report?.checks ?? [],
@@ -45,19 +45,10 @@ export function resultOf(state) {
     output.questions = report.questions;
   }
   if (workerResult) {
-    const { code, result } = workerResult;
-    const { exitCode, outcome, abortedReason, error, errors = [], deniedActions = [], stderr,
-      processReused, usageScope, numTurns, numTurnsScope } = result;
+    const { result } = workerResult;
+    const { outcome, abortedReason, error, errors = [], deniedActions = [], stderr } = result;
+    const { code, exitCode } = workerExit ?? { code: workerResult.code, exitCode: result.exitCode };
     output.worker = { code, exitCode, outcome, abortedReason, error, errors, deniedActions };
-    if (typeof processReused === 'boolean') {
-      output.processReused = processReused;
-      output.worker.processReused = processReused;
-    }
-    if (usageScope) output.worker.usageScope = usageScope;
-    if (numTurns != null && numTurnsScope) {
-      output.worker.numTurns = numTurns;
-      output.worker.numTurnsScope = numTurnsScope;
-    }
     if (stderr && !['ready_for_acceptance', 'completed'].includes(status)) output.worker.stderr = stderr;
   }
   if (status === 'cancelled') output.abortedReason = 'user_interrupt';

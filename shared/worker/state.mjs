@@ -55,29 +55,35 @@ export function workerSlots(provider) {
   return [0, 1].map(index => path.join(root, provider + '-' + index + '.lock'));
 }
 
+// Used by the provider pool and by a single workflow workspace lock.
+export function tryAcquireSlot(slot) {
+  const owner = path.join(slot, String(process.pid));
+  try {
+    fs.mkdirSync(slot);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (!reclaim(slot)) return null;
+    try { fs.mkdirSync(slot); }
+    catch (retry) {
+      if (retry.code === 'EEXIST') return null;
+      throw retry;
+    }
+  }
+  fs.writeFileSync(owner, '', { flag: 'wx' });
+  function release() {
+    process.off('exit', release);
+    fs.unlinkSync(owner);
+    fs.rmdirSync(slot);
+  }
+  process.once('exit', release);
+  return { owner, release };
+}
+
 export function acquireSlot(provider) {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   for (const slot of workerSlots(provider)) {
-    const owner = path.join(slot, String(process.pid));
-    try {
-      fs.mkdirSync(slot);
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (!reclaim(slot)) continue;
-      try { fs.mkdirSync(slot); }
-      catch (retry) {
-        if (retry.code === 'EEXIST') continue;
-        throw retry;
-      }
-    }
-    fs.writeFileSync(owner, '', { flag: 'wx' });
-    function release() {
-      process.off('exit', release);
-      fs.unlinkSync(owner);
-      fs.rmdirSync(slot);
-    }
-    process.once('exit', release);
-    return { owner, release };
+    const lease = tryAcquireSlot(slot);
+    if (lease) return lease;
   }
   throw new Error(`Two ${provider} workers are already active. Wait for a free slot.`);
 }

@@ -2,9 +2,11 @@ import path from 'node:path';
 import { parseTranscript } from '../../../shared/worker/result.mjs';
 import { normalizeRequest, reviewTarget } from '../../../shared/worker/request.mjs';
 import { buildPrompt } from '../../../shared/worker/prompt.mjs';
+import { isModelAtCapacityText } from '../scripts/provider-status.mjs';
+
+export { isModelAtCapacityText };
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
-const MODEL_CAPACITY_RE = /(?:selected model is at capacity|model is (?:currently )?(?:overloaded|at capacity)|resource_exhausted|quota exceeded|rate limit exceeded)\b/i;
 
 const RECURSION_DENY_RULES = [
   'command(codex)',
@@ -111,7 +113,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     ? buildReviewPrompt(review, String(options.prompt ?? '').trim())
     : options.prompt;
   const userPrompt = buildPrompt(body, {
-    rawPrompt, keepSkills, delegated: options.workflowMode === 'delegate', extraRules: readOnly ? READ_ONLY_RULES : []
+    rawPrompt, keepSkills, readOnly, delegated: options.workflowMode === 'delegate', extraRules: readOnly ? READ_ONLY_RULES : []
   });
 
   const settings = buildSessionSettings({
@@ -128,7 +130,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     '--print-timeout', '0s',
     '--disable-slash-commands'
   ];
-  // Leave the selected AGY variant intact for execution and follow-ups.
+  // Writable calls and repairs keep the selected AGY variant.
   if (effort !== null) args.push('--effort', effort);
 
   if (sandbox) {
@@ -178,12 +180,8 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     settings,
     stdinPrompt: userPrompt,
     stdinPayload,
-    sessionId, capacityThreshold, workspaceRoot: options.workspaceRoot, workflowMode: options.workflowMode ?? 'collaborate'
+    sessionId, capacityThreshold, workflowMode: options.workflowMode ?? 'collaborate'
   };
-}
-
-export function isModelAtCapacityText(text) {
-  return typeof text === 'string' && MODEL_CAPACITY_RE.test(text);
 }
 
 const toolSteps = new WeakMap();
@@ -196,8 +194,12 @@ function consume(result, event) {
   } else if (event.event === 'step_update' && event.step_update) {
     const step = event.step_update;
     if (step.tool_info && Number.isInteger(step.step_index)) {
-      if (!toolSteps.has(result)) toolSteps.set(result, new Set());
-      result.toolCalls = toolSteps.get(result).add(step.step_index).size;
+      if (!toolSteps.has(result)) toolSteps.set(result, { calls: new Set(), failures: new Set() });
+      const { calls, failures } = toolSteps.get(result);
+      calls.add(step.step_index);
+      if (step.tool_info.error) failures.add(step.step_index);
+      result.toolCalls = calls.size;
+      result.toolFailures = failures.size;
     }
     result.sessionId ??= step.conversation_id ?? null;
     if (step.step_type === 'agent_response' && typeof step.text_delta === 'string') {

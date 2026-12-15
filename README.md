@@ -22,12 +22,14 @@ skills/                         九个技能的入口、说明和界面元数据
     scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
     scripts/events.mjs          三类事件、统计字段及唤醒规则
     scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
-    scripts/nodes.mjs           规划、实现、实际差异检查、审查及验收准备
+    scripts/nodes.mjs           规划、执行、审查及验收准备
+    scripts/workspace.mjs       Git 指纹、实际差异与授权范围检查
+    scripts/gemini.mjs          项目技能发现与 Gemini 请求构造
+    scripts/worker-client.mjs   单次调用、协作进程复用和回收
+    worker/run-gemini.mjs       工作流内部的 Antigravity CLI（agy）入口
+    worker/task-stream.mjs      单次协作运行内串行收发 AGY 请求
     references/
-    tests/                      临时 Git 工程与模拟模型测试
-  gemini-worker/                工作流内部组件，不安装为独立技能
-    scripts/run-gemini.mjs      本地无头调用 Antigravity CLI（agy）的执行包装脚本（默认跟随 agy 模型，屏蔽递归委托与桌面噪音）
-    tests/                      参数构建、守卫与中断测试
+    tests/                      临时 Git 工程、模拟模型、Worker 和中断测试
   audit-refactor-project/
   code-analysis/
   concise-plan-docs/
@@ -106,7 +108,13 @@ Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文�
 | 明确全权委托实现、Codex 只传话 | `delegate/execute`，Gemini 在授权范围内自行设计、实现、自审、测试和修复。桌面如实转达问题和结果。无 SDK 调用、自动返工或独立质量验收。 |
 | 一般实现或修复 | `collaborate/execute`，SDK 只读规划，Gemini 实现和测试，每轮由新 SDK 线程独立审查。仅明确返工才自动续接，累计最多五轮，桌面独立验收。 |
 
-单独提及 Gemini 不触发执行。按[桌面用法](skills/codex-gemini-workflow/references/usage.md)传入授权，使用 `run.waitForEvent()` 长等待重要事件，`run.finished` 取得结果。普通活动只更新快照。两种模式共用 Git 指纹、会话检查和取消机制。显式续接须保留原任务、权限、模式和一次性检查点。详见[流程图与验证范围](docs/codex-gemini-workflow-plan.md)。没有工作流数据库或常驻服务。安装器不会启用或信任[可选验收守卫](skills/codex-gemini-workflow/references/usage.md#验收守卫)。
+同目标、同权限的关联只读问题合并为一次请求。分析默认使用中等推理强度，可按任务指定低或高。点评使用高强度，追问沿用原设置。实现和返工保留 AGY 当前设置。
+
+协作时，SDK 规划只确定步骤、目标文件和关键风险。Gemini 负责深入调查、编写业务代码和测试、修复问题。脚本保留完整 Git 基线和文件指纹，SDK 根据受保护路径、实际差异和测试证据独立审查。桌面端决策并最终签收。每次运行返回[分阶段耗时、工具调用与用量](skills/codex-gemini-workflow/references/usage.md#运行统计)。
+
+协作在首次写入时启动一个 Worker 和一个 AGY 进程，SDK 审查期间保留它们，自动返工沿用同一进程和会话。任务暂停或结束后释放进程。桌面端明确续接时用原检查点和会话 ID 启动新进程。只读和全权委托仍是单次调用。意外退出时保留现场，不自动重发写入。
+
+单独提及 Gemini 不触发执行。按[桌面用法](skills/codex-gemini-workflow/references/usage.md)传入授权，使用 `run.waitForEvent()` 长等待重要事件，`run.finished` 取得结果。普通活动只更新快照。两种模式共用 Git 指纹、会话检查和取消机制。显式续接须保留原任务、权限、模式和一次性检查点。详见[流程图与验证范围](docs/codex-gemini-workflow-plan.md)。没有工作流数据库或常驻服务。协作通过审查后，桌面独立复验并提交一次验收结果。曾安装专用验收 Hook 的用户请查看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
 
 ### Windows 停止联动
 
@@ -117,8 +125,9 @@ Windows 和 Node.js 22+ 上执行 `node install.mjs codex`。安装器按锁文�
 
 配置 Codex 端的共用停止钩子时，请按以下步骤操作。
 
-1. 将 [hooks.example.json](skills/claude-consult/hooks.example.json) 的 `Interrupt` 和 `SessionEnd` 合并到实际 Codex 配置目录的 `hooks.json`，保留其他钩子。按本机安装位置填写脚本绝对路径。旧版 `interrupt.ps1` 仍保留，若执行策略禁止运行脚本文件，请用示例中的 Node 命令替换这两项旧命令，避免重复注册。
-2. 在 Codex「设置 → Hooks」中信任这两项，并确认已启用。信任状态由本机管理，不随仓库迁移；变更定义后需重新检查。
+1. Windows PowerShell 宿主可从工具箱根目录运行 `node skills/claude-consult/scripts/interrupt.mjs --print-hooks`，取得适合本机的 [Hook 配置](skills/claude-consult/hooks.example.json)。命令使用当前 Node 和实际脚本的绝对路径，仅在 Hook 子进程中补齐 `.EXE`，保留原有扩展名和进程退出码。脚本只打印 JSON。
+2. 经授权后，将 `Interrupt` 和 `SessionEnd` 两个命令组合并到 Codex 配置目录的 `hooks.json`，替换旧的同用途命令并保留其他钩子。Node 或仓库迁移后重新生成。每个事件超时 3 秒。
+3. 在 Codex「设置 → Hooks」中重新核对信任和启用状态，新开会话验证实际触发。安装器不会替你登记或信任这两个 Hook。
 
 停止会取消当前远端运行，保留会话供继续使用。接口和恢复流程见 [停止与恢复说明](skills/claude-consult/references/usage.md#stop-interruption-and-recovery)。
 
@@ -156,12 +165,15 @@ node --test tests/install_test.mjs
 node --test tests/worker_install_test.mjs
 
 # 协作流程与桌面验收，Windows 进程测试需先安装锁定依赖，不调用真实模型
-node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs skills/gemini-worker/tests/guard_test.mjs
+node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs skills/codex-gemini-workflow/tests/desktop_test.mjs
 
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/gemini-worker/tests/worker_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
+node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs
 
-# 本机执行；需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
+# Windows 共享停止钩子，使用隔离环境，不连接 SSH
+node --test skills/claude-consult/tests/interrupt_test.mjs
+
+# 需要连接配置，使用隔离记录，通过 SSH 验证停止和恢复，不调用模型
 node skills/claude-consult/tests/local_stop_test.mjs
 ```
 

@@ -42,7 +42,8 @@ export const requestSchema = z.union([
   implementation.extend({ mode: z.literal('delegate'), action: z.literal('execute'),
     acceptance: strings.default([]), checks: strings.default([]), decisions: strings.default([]),
     excludedPaths: strings.default([]) }).refine(scoped),
-  readTask, readTask.extend({ action: z.literal('review'), review: reviewTarget.optional() })
+  readTask.extend({ effort: z.enum(['low', 'medium', 'high']).optional() }),
+  readTask.extend({ action: z.literal('review'), review: reviewTarget.optional() })
 ]).refine(task => path.isAbsolute(task.cwd));
 
 export const delegateSchema = z.strictObject({

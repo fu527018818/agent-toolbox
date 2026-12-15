@@ -1,60 +1,39 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { platform } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { important, terminalStatuses, terminalType } from './events.mjs';
+import { expectsCleanExit, important, terminalStatuses, terminalType } from './events.mjs';
 import { evictMatchingIdle, launchReusable, resolveNodeExecPath, validateReuseOptions } from './reuse-desktop.mjs';
 export { snapshot } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
-const CANCEL_GRACE_MS = 3000;
 
-// Only the desktop caller has live request metadata. Never cache it in a task.
-function desktopTurn(requestMeta) {
-  if (globalThis.process?.env?.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
-  const { thread_id, turn_id } = requestMeta?.['x-codex-turn-metadata'] ?? {};
-  if (!thread_id || !turn_id) throw new Error('Current desktop turn metadata required.');
-  return { threadId: thread_id, turnId: turn_id };
-}
-
-// The optional Stop hook records only the desktop's explicit attestation.
-// This command never starts a graph, a provider or an automatic review.
-export function recordDecision(requestMeta, { sessionId, diff, checks, reason }) {
-  const file = fileURLToPath(new URL('../../gemini-worker/scripts/accept.mjs', import.meta.url));
-  const input = JSON.stringify({ ...desktopTurn(requestMeta), sessionId, diff, checks, reason });
-  const child = spawnSync('node', [file], { input, encoding: 'utf8', windowsHide: true });
-  if (child.error) throw child.error;
-  const decision = JSON.parse(child.stdout);
-  if (child.status !== 0) throw new Error(decision.error ?? 'Guard decision failed.');
-  return decision;
-}
-
-function launchOneShot({ threadId, turnId }, task, env) {
+function launchOneShot(threadId, turnId, task) {
   const input = JSON.stringify(task);
-  const nodeBin = platform() === 'win32' ? resolveNodeExecPath(env) : 'node';
+  const nodeBin = platform() === 'win32' ? resolveNodeExecPath() : 'node';
   const child = spawn(nodeBin, [cli, '--desktop', '--codex-turn', threadId, turnId], {
-    cwd: task.cwd,
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-    ...(env ? { env } : {})
+    cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc']
   });
   const run = observe(child);
   child.stdin.end(input, 'utf8');
   return { ...run, close() { return Promise.resolve(); } };
 }
 
+// Only the desktop caller has live request metadata. Never cache it in a task.
 export function launch(requestMeta, task, options) {
+  if (globalThis.process?.env?.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
   const { reuse, idleTimeoutMs } = validateReuseOptions(options);
-  const turn = desktopTurn(requestMeta);
+  const { thread_id: threadId, turn_id: turnId } = requestMeta?.['x-codex-turn-metadata'] ?? {};
+  if (!threadId || !turnId) throw new Error('Current desktop turn metadata required.');
   if (reuse) {
     return launchReusable({
-      cli, ...turn, task, idleTimeoutMs,
-      fallback: env => launchOneShot(turn, task, env)
+      cli, threadId, turnId, task, idleTimeoutMs,
+      fallback: () => launchOneShot(threadId, turnId, task)
     });
   }
   evictMatchingIdle(task);
-  return launchOneShot(turn, task);
+  return launchOneShot(threadId, turnId, task);
 }
 
 // Internal transport observer. No ability to start a model or dispatch work.
@@ -63,7 +42,7 @@ export function observe(child) {
   const activity = {};
   const { promise: finished, resolve, reject } = Promise.withResolvers();
   finished.catch(() => {}); // A caller may await the terminal event first.
-  let pending, last, failure, exitTimer, cancelTimer;
+  let pending, last, failure, exitTimer;
   let closed = false, cancelling = false, stdout = '';
 
   function deliver(event) {
@@ -109,9 +88,7 @@ export function observe(child) {
   function onError(error) {
     if (closed || failure) return;
     failure = error;
-    if (child.pid && child.exitCode === null && !child.signalCode) {
-      try { child.kill(); } catch { /* ignore */ }
-    }
+    if (child.pid && child.exitCode === null) child.kill();
     drain();
   }
   // Normal exit drains stdout and stderr before close. Bound the wait for a
@@ -130,9 +107,6 @@ export function observe(child) {
     if (closed) return;
     closed = true;
     clearTimeout(exitTimer);
-    clearTimeout(cancelTimer);
-    exitTimer = undefined;
-    cancelTimer = undefined;
     lines.off('line', onLine);
     lines.close();
     child.stdout.off('data', onData);
@@ -143,8 +117,7 @@ export function observe(child) {
     for (const stream of [child, child.stdin, child.stdout, lines]) stream.off('error', onError);
     let result;
     try { result = JSON.parse(stdout); } catch { /* no complete result */ }
-    const success = ['completed', 'accepted', 'ready_for_acceptance'].includes(result?.status);
-    if (!terminalStatuses.includes(result?.status) || failure || (success && code !== 0) ||
+    if (!terminalStatuses.includes(result?.status) || failure || (expectsCleanExit(result.status) && code !== 0) ||
         (last && result.workflowId !== last.workflowId)) {
       const error = failure ?? new Error('Workflow stopped without a valid result (exit ' + code + '). Inspect partial edits.');
       reject(error);
@@ -152,7 +125,8 @@ export function observe(child) {
     } else {
       if (cancelling && result.status !== 'cancelled') {
         result = { status: 'cancelled', reason: 'user_interrupt', abortedReason: 'user_interrupt',
-          workflowId: result.workflowId, stage: result.stage, roundsUsed: result.roundsUsed, changedFiles: result.changedFiles };
+          workflowId: result.workflowId, stage: result.stage, roundsUsed: result.roundsUsed, changedFiles: result.changedFiles,
+          durationMs: result.durationMs, metrics: result.metrics, usage: result.usage };
       }
       resolve({ code, result });
     }
@@ -181,32 +155,8 @@ export function observe(child) {
       if (closed || cancelling) return;
       cancelling = true;
       queue.length = 0;
-      let forced = false;
-      const forceStop = error => {
-        if (forced || closed) return;
-        forced = true;
-        clearTimeout(cancelTimer);
-        cancelTimer = undefined;
-        if (error) failure ??= error;
-        if (child.pid && child.exitCode === null && !child.signalCode) {
-          try { child.kill(); } catch { /* ignore */ }
-        }
-        drain();
-      };
-      if (child.connected) {
-        try {
-          child.send('cancel', error => {
-            if (error && !closed) forceStop(error);
-          });
-          cancelTimer = setTimeout(() => {
-            forceStop(new Error('Workflow cancel timed out. Inspect partial edits.'));
-          }, CANCEL_GRACE_MS);
-        } catch (error) {
-          forceStop(error);
-        }
-      } else {
-        forceStop();
-      }
+      if (child.connected) child.send('cancel', error => { if (error && !closed) child.kill(); });
+      else child.kill();
     }
   };
 }
