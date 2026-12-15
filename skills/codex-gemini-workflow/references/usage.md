@@ -83,7 +83,7 @@ nodeRepl.write({ code, result })
 
 ## 停止与取消
 
-Windows PowerShell 宿主按[共享中断配置](../../../README.md#windows-停止联动)取得本机绝对路径命令并检查信任状态。用户撤销授权时调用 `run.cancel()` 并等待 `run.finished`。桌面端中断依赖已信任的[共享 Interrupt Hook](../../claude-consult/hooks.example.json)、本回合已启用的守卫中断钩子或持久会话的可用索引。确认进程退出，检查已写文件。强制结束可能没有最终 JSON。如果无法确认上次写入是否完成，检查 Git 和进程，向用户说明现场。禁止重新发送原请求或自动续跑。
+Windows PowerShell 宿主按[共享中断配置](../../../README.md#windows-停止联动)取得本机绝对路径命令并检查信任状态。用户撤销授权时调用 `run.cancel()` 并等待 `run.finished`。桌面端中断依赖已信任的[共享 Interrupt Hook](../../claude-consult/hooks.example.json)或持久会话的可用索引。确认进程退出，检查已写文件。强制结束可能没有最终 JSON。如果无法确认上次写入是否完成，检查 Git 和进程，向用户说明现场。禁止重新发送原请求或自动续跑。
 
 每个受管进程使用独立的 Windows Job Object。外层脚本每 200 毫秒检查本回合的取消标记，并在各阶段之间复查。持久会话还会尝试从 `thread_history_1.sqlite` 只读查询本回合的 `interrupted` 状态，此备用方式依赖本机表结构。临时会话需要可用的中断钩子。取消会向 SDK 传递 AbortSignal，或结束正在写入的子进程。不要按进程名批量结束其他任务。
 
@@ -120,8 +120,8 @@ LangGraph 在协作模式正常返工时连续执行。需要桌面介入时调�
 - `workflowId` 是图线程 UUID。它与 App 的 `thread_id`、`turn_id`、SDK 各次的 `usage.sdk[].threadId` 和 Gemini 的 `sessionId` 分开使用。续接必须留在同一 App 线程，每次都从当前请求读取真实回合 ID。
 - 协作 `pause` 包含 `mode`、`taskAction`、`workflowId`、`sessionId`、`roundsUsed` 和 `checkpoint`。还有写入轮次时同时返回 `continuation`。第五轮审查通过仅返回 `pause`，允许验收或取消。规划时还没有 Gemini 会话，`sessionId` 为 `null`，已用轮次为 0。
 - 已有实施计划时，桌面端收到的凭据还包含 `plannedPaths`。续接时请原样展开整份凭据，删改计划路径会导致校验失败。返工会根据原计划路径、Git 实际变更和授权路径重新查找子目录中的 Skill。排除项和已有修改仍受保护，计划路径不会扩大写入权限，也不会写入临时检查点文件。
-- 仅安全暂停点会写入系统临时目录 `agent-toolbox-workflows-<用户目录摘要>`。文件只含 LangGraph 继续调度所需的元数据、轮次、Gemini 会话 ID、工作区摘要和原回合及守卫标识。无工作流数据库或常驻服务。任务、源码、报告、凭据及完整历史不写入检查点。
-- 脚本重新核对授权、任务、工作区、会话、守卫和轮次，在真正恢复前消费一次性文件。文件被清理、重复请求、进程异常退出、工作区漂移或无法确认上次写入时先核实现场。不能用重新启动首轮的方式绕过限制。升级前的空标记无法用于新图。
+- 安全暂停点保存在系统临时目录 `agent-toolbox-workflows-<用户目录摘要>`。文件只含 LangGraph 继续调度所需的元数据、轮次、Gemini 会话 ID、工作区摘要和原回合及写入标识。无工作流数据库或常驻服务。任务、源码、报告、凭据及完整历史不写入检查点。
+- 脚本重新核对授权、任务、工作区、会话、最新写入和轮次，在真正恢复前消费一次性文件。文件被清理、重复请求、进程异常退出、工作区漂移或无法确认上次写入时先核实现场。不能用重新启动首轮的方式绕过限制。同一 Git 工作区的可写任务和签收共用临时目录中的独占锁。遇到 `workspace_busy` 时先核实正在执行的任务。每次派发写入前更新该工作区的随机标识。后续写入即使失败或最终文件相同，也会使旧凭据失效（`superseded_write`）。只读和其他工作区互不影响。
 
 ### 返回原会话返工
 
@@ -154,9 +154,7 @@ const nextTask = { ...task, decisions: [...task.decisions, ...decisions] }
 
 ### 完成或取消暂停
 
-`guardActive` 表示本回合已由注册钩子登记。单独核对 Stop 是否受信任并启用。按[守卫说明](#验收守卫)提交独立检查证据，或如实登记阻塞。脚本只登记 SDK 审查状态，永不代签。未启用时由桌面端直接给出独立核验结论。
-
-只有桌面端独立复核通过，且启用守卫时已对写入所属回合完成下节的签收，才可用真实的 `diff` 和 `checks` 结束图。该操作不启动模型，也不会替桌面端向守卫提交证据。启用守卫时两项内容须与已登记的证据一致。
+只有 `ready_for_acceptance` 才能签收。桌面端独立复核后，用 `diff` 说明实际变更及核查范围，`checks` 写明复验命令和结果，或无自动检查时的人工复验过程及结论。两项去除首尾空白后各至少 8 个字符。脚本核对暂停类型、最新写入、工作区和字段格式，证据真实性由桌面负责。提交一次即可，无需启动模型。仅返回 `accepted` 时报告签收。无法复核时列明阻塞原因，禁止代填。
 
 ```js
 const closed = workflow.launch(nodeRepl.requestMeta, {
@@ -167,17 +165,8 @@ nodeRepl.write(await closed.finished)
 
 暂停期间用户撤销授权时，改用 `resume: { ...result.pause, action: "cancel" }`。这会消费检查点并返回 `cancelled`，保留文件修改。若此前回合已有取消标记，换回合重启也不会恢复写入。两种情况下都会重新扫描 Git，`changedFiles` 列出相对原基线的当前差异，可能包含暂停后其他人做的修改。扫描失败时会在 `unresolved` 中说明原因，此时不能根据空列表推断工作区没有变更。
 
-## 验收守卫
+## 从旧版升级
 
-可选。将[示例配置](../../gemini-worker/guard.example.json)的命令组按事件合并到 `$CODEX_HOME/hooks.json`，保留其他钩子。按工具箱真实路径填写命令，并在 Codex 设置中检查信任及启用状态。`UserPromptSubmit` 登记回合，`Interrupt` 标记中断，`Stop` 只在协作写入缺少验收结论时纠偏一次。守卫分开记录两种模式的写入。只读委托不影响验收，委托写入无需独立审查或签收，同一工作区后续写入使旧验收失效。中断、容量耗尽或 `stop_hook_active` 时跳过纠偏。系统临时目录仅保留运行标识、状态和证据摘要。
+专用验收 Hook 已移除。宿主结束回合时不再自动提醒补签，也不再返回 `guardActive`。桌面端直接按上节完成一次签收。旧版写入凭据缺少可核实的写入标识时返回 `unverifiable_write`，仅可取消。先检查已有文件和上次执行结果，禁止重放。
 
-仅协作模式下，桌面端独立核对最新写入后，在 REPL 中用实际差异和复验结果填写 `diff`、`checks`。使用最后一次写入所属回合的真实元数据及最新结果中的会话 ID。下面示例在该回合内执行。只有 SDK 已审查通过且写入进程已退出才允许签收，后续写入使旧验收失效。
-
-```js
-const decision = workflow.recordDecision(nodeRepl.requestMeta, {
-  sessionId: result.sessionId, diff, checks
-})
-nodeRepl.write(decision)
-```
-
-确认返回 `{"accepted":true}`。如写入后确有阻塞，将第二个参数改为 `{ reason }` 并说明具体原因。返回 `{"blocked":true}` 只表示登记了阻塞。中断后不要签收。
+若曾手动安装，获得授权后仅移除 `$CODEX_HOME/hooks.json` 中指向 `codex-guard-hook.mjs` 的 `UserPromptSubmit`、`Stop` 和 `Interrupt` 命令。保留其他钩子和[共享中断命令](../../../README.md#windows-停止联动)的 `Interrupt`、`SessionEnd`，按需重新检查信任状态。安装器不会改动本机配置。

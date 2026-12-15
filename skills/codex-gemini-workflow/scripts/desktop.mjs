@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -8,27 +8,10 @@ export { snapshot } from './workspace.mjs';
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
 
 // Only the desktop caller has live request metadata. Never cache it in a task.
-function desktopTurn(requestMeta) {
-  if (globalThis.process?.env?.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
-  const { thread_id, turn_id } = requestMeta?.['x-codex-turn-metadata'] ?? {};
-  if (!thread_id || !turn_id) throw new Error('Current desktop turn metadata required.');
-  return { threadId: thread_id, turnId: turn_id };
-}
-
-// The optional Stop hook records only the desktop's explicit attestation.
-// This command never starts a graph, a provider or an automatic review.
-export function recordDecision(requestMeta, { sessionId, diff, checks, reason }) {
-  const file = fileURLToPath(new URL('../../gemini-worker/scripts/accept.mjs', import.meta.url));
-  const input = JSON.stringify({ ...desktopTurn(requestMeta), sessionId, diff, checks, reason });
-  const child = spawnSync('node', [file], { input, encoding: 'utf8', windowsHide: true });
-  if (child.error) throw child.error;
-  const decision = JSON.parse(child.stdout);
-  if (child.status !== 0) throw new Error(decision.error ?? 'Guard decision failed.');
-  return decision;
-}
-
 export function launch(requestMeta, task) {
-  const { threadId, turnId } = desktopTurn(requestMeta);
+  if (globalThis.process?.env?.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
+  const { thread_id: threadId, turn_id: turnId } = requestMeta?.['x-codex-turn-metadata'] ?? {};
+  if (!threadId || !turnId) throw new Error('Current desktop turn metadata required.');
   const input = JSON.stringify(task);
   const child = spawn('node', [cli, '--desktop', '--codex-turn', threadId, turnId], {
     cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc']

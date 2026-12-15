@@ -71,7 +71,7 @@ flowchart TD
 | 标识 | 使用范围 |
 | --- | --- |
 | App `thread_id` | 绑定原桌面会话，跨线程续接会被拒绝。 |
-| App `turn_id` | 绑定当前请求的取消与守卫。每次启动从当前请求元数据重新读取。 |
+| App `turn_id` | 绑定当前请求的中断标记。每次启动从当前请求元数据重新读取。 |
 | LangGraph `workflowId` | 随机 UUID，作为图的 `configurable.thread_id`。一次任务跨进程保持相同。 |
 | SDK 线程 ID | 区分规划和各轮审查。由 SDK 管理。 |
 | Gemini `sessionId` | 续接当前任务的实现上下文。只使用实际返回的 ID，保持同一工作目录。 |
@@ -127,15 +127,16 @@ flowchart TD
 
 桌面端 Codex 收到 `ready_for_acceptance` 后，独立检查当前实际差异和关键验证结果。若发现遗漏且还有剩余轮次，桌面端把原任务、基线、已用轮次、原 `sessionId` 和具体反馈传回脚本，从执行步骤续接。后续改动须重新审查。只有桌面端可以确认验收。
 
-[协作守卫](../skills/codex-gemini-workflow/references/usage.md#验收守卫)通过 `desktop.mjs` 的 `recordDecision()` 登记证据并提供一次结束纠偏。启用后，由桌面端对最新一轮写入提交实际差异和检查证据。守卫分别记录两种模式，同一工作区后续写入使旧验收失效。委托写入不要求协作审查或签收，只读任务不产生写入记录。脚本不得自动签收、代填证据或把阻塞记为通过。未启用守卫时也保留桌面端验收步骤。
+协作只需一次显式签收。桌面端提交真实差异和复验结果，工作流核对暂停状态、写入标识、Git 指纹及证据格式，不代填或自动签收。委托无需独立验收。宿主不再用 Stop Hook 提醒补签，旧配置见[升级说明](../skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
 
 ## 5. 状态、暂停和续接
 
 - `StateSchema` 在进程内管理任务及原始基线、计划、反馈、Worker 结果、实际变更、审查、证据、用量及停止状态。使用 `UntrackedValue` 让自由文本仅在内存中存在。图的递归上限为每次调用 40 步，协作业务上限为跨进程累计 5 轮，两者独立。
-- `followup`、`decision`、`needs_review` 和 `acceptance` 只调用 `interrupt` 并解释桌面答复。写入、审查和等待分别执行。正常返工不落盘。MemorySaver 维护进程内检查点。暂停或保留委托追问位置时只把当前 LangGraph 检查点、待处理的中断和关联标识写入用户临时目录。业务状态仅保存轮数、Gemini 会话 ID 和工作区摘要。没有工作流数据库、完整历史、源文件或凭据。
-- 桌面端保留原任务、基线、每次返回的报告和最新凭据。带决策或具体反馈启动新进程时，检查原任务、模式、读写权限、授权范围、App 线程、此前中断、守卫、工作区、轮数和会话。通过后先原子删除凭据文件，再用相同 workflowId 和 `Command({ resume })` 恢复。只有一个竞争进程能进入图。新决策追加到任务的 decisions，后续续接沿用累计决策。
+- `followup`、`decision`、`needs_review` 和 `acceptance` 只调用 `interrupt` 并解释桌面答复。写入、审查和等待分别执行。正常返工不保存图历史。MemorySaver 维护进程内检查点。暂停或保留委托追问位置时只把当前 LangGraph 检查点、待处理的中断和关联标识写入用户临时目录。业务状态仅保存轮数、Gemini 会话 ID 和工作区摘要。没有工作流数据库、完整历史、源文件或凭据。
+- 桌面端保留原任务、基线、每次返回的报告和最新凭据。带决策或具体反馈启动新进程时，检查原任务、模式、读写权限、授权范围、App 线程、此前中断、最新写入、工作区、轮数和会话。通过后先原子删除凭据文件，再用相同 workflowId 和 `Command({ resume })` 恢复。只有一个竞争进程能进入图。新决策追加到任务的 decisions，后续续接沿用累计决策。
 - 第五轮通过仅允许桌面验收或取消。技术阻塞在写入前可补充决策重新规划，已有写入后还须附具体修正反馈。额度、未知写入结果、越界、证据缺口和取消均不颁发返工凭据。临时文件丢失或进程异常退出时交回桌面检查，禁止自动重放。取消信号同时交给图、SDK 和 Worker，等待在途操作清理，Windows 私有 Job Object 负责回收进程树。
-- 协作时桌面端独立复验后可明确提交 `resume.action: "accept"` 结束图。守卫启用时先通过 `recordDecision()` 登记，图只核对最新写入及证据摘要。未启用时仍须提供桌面取得的实际差异和验证说明。详细格式见[续接和验收](../skills/codex-gemini-workflow/references/usage.md#续接和验收)。
+- 每个 Git 工作区以真实根路径摘要区分，临时目录只为它保留最新写入的随机 UUID。可写任务从执行前复查到交回结果期间持有独占锁，签收和写后续接也要先获取同一把锁。竞争时返回 `workspace_busy`。派发写入前替换 UUID，任何后续写入尝试都会使此前写入的凭据失效，即使文件被改回原样。只读任务不更改标识。锁只协调本机共用该临时目录的工作流，外部修改仍按 Git 指纹检查。
+- 协作时桌面端独立复验后明确提交 `resume.action: "accept"`、`diff` 和 `checks` 结束图。详细格式见[续接和验收](../skills/codex-gemini-workflow/references/usage.md#续接和验收)。
 
 进度事件独立于检查点，不写入续接文件。`sessionId` 仅关联 Gemini 会话，不能单独作为续接凭证。
 
@@ -146,9 +147,9 @@ flowchart TD
 | 1 | 建立 Skill 入口和两端调用，接入[安装器](../install.mjs)的 Codex 目标 | 在隔离目录验证链接、依赖和路径解析。模拟调用能区分 App 线程和回合、图线程、SDK 线程和 Gemini 会话，其他安装目标不变，旧的 Gemini 独立入口已移除。 |
 | 2 | 完成一次规划、执行、审查和返回 | 用临时 Git 工程验证首轮通过。审查能发现 Gemini 报告遗漏的新文件和不通过的检查，已有用户修改保持原样。 |
 | 3 | 加入同会话返工、停止分支和回合级取消 | 验证返工后通过、末轮通过、轮次耗尽、缺失 ID、拒绝、异常和额度受限。分别在规划、写入、两轮之间和审查时取消，确认没有后续调用，也不影响其他任务。 |
-| 4 | 对接桌面验收，补齐用法与回归测试 | 覆盖守卫开关、旧验收失效、桌面复核发现问题和重新验收。确认 SDK 子会话不会重复触发工作流。 |
+| 4 | 对接桌面验收，补齐用法与回归测试 | 覆盖单次签收、旧验收失效、桌面复核发现问题和重新验收。确认 SDK 子会话不会重复触发工作流。 |
 | 5 | 使用隔离进程测试暂停与续接 | 覆盖技术决策、并发消费、工作区漂移、检查点隐私、异常退出后禁止重放、第五轮签收及取消。 |
-| 6 | 统一入口与委托 | 分析、提交点评、全权实现和追问均为零 SDK 调用，拒绝跨模式或权限升级，守卫不要求委托签收。 |
+| 6 | 统一入口与委托 | 分析、提交点评、全权实现和追问均为零 SDK 调用，拒绝跨模式或权限升级，委托无需签收。 |
 | 7 | 流式事件和等待 | 验证来源、轮次、脱敏、队列边界、等待到期、取消、异常进程及管道清理。 |
 
 **优先验证的集成风险**　现有 Worker 负责自身进程及其子进程。模拟提供方配合真实 SDK 和 Windows 子进程验证 AbortSignal、IPC、回合中断及子孙进程清理。真实桌面按钮和模型返回仍须单独验证。
@@ -158,7 +159,7 @@ flowchart TD
 ```cmd
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs
 node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/gemini-worker/tests/worker_test.mjs
-node --test skills/gemini-worker/tests/guard_test.mjs skills/gemini-worker/tests/interrupt_test.mjs
+node --test skills/codex-gemini-workflow/tests/desktop_test.mjs skills/gemini-worker/tests/interrupt_test.mjs skills/claude-consult/tests/interrupt_test.mjs
 node --test tests/install_test.mjs tests/worker_install_test.mjs
 git diff --check
 ```

@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { interrupt } from '@langchain/langgraph';
+import { beginWrite, reserveWorkspace } from './checkpoints.mjs';
 import { askCodex, createCodex } from './codex.mjs';
 import { activityData, counters, tokens } from './events.mjs';
 import { delegateSchema, limit, parseOutput, reportSchema, session, validate, workerSchema } from './contracts.mjs';
@@ -133,6 +134,10 @@ export function createNodes(runtime) {
       const delegated = task.mode === 'delegate';
       if (!delegated && roundsUsed >= limit) return stop('blocked', 'round_limit', feedback);
       if (roundsUsed && (!sessionId || (delegated ? !state.message : !feedback.length))) throw new Error('Missing repair context.');
+      if (task.action === 'execute') {
+        const reason = reserveWorkspace(runtime);
+        if (reason) return stop('blocked', reason);
+      }
       const { changedFiles, expected, conflicts } = inspectWorkspace(runtime);
       if (expected !== state.expected) return { changedFiles, ...stop('blocked', 'workspace_changed', feedback) };
       if (conflicts.length) return { changedFiles, ...stop('blocked', 'scope_conflict', conflicts) };
@@ -145,6 +150,7 @@ export function createNodes(runtime) {
       poll();
       const reset = { roundsUsed: round, report: null, assessment: null, workerResult: null };
       runtime.last = { ...state, ...reset };
+      if (!request.readOnly) beginWrite(runtime);
       const response = await worker(request, { threadId, turnId, signal, activity });
       poll();
       const workerResult = validate(response, workerSchema, 'worker');

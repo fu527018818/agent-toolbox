@@ -33,10 +33,8 @@ export async function runWorker(adapter, options = {}, env = process.env, { spaw
     // An explicit downgrade must survive a failed or interrupted continuation.
     if (invocation.sessionId && readOnly) rememberSession(adapter.provider, invocation, invocation.sessionId);
     turn?.check();
-    const finish = turn?.guard?.begin(invocation);
     const result = await execute(adapter, invocation, env, spawnFn, options.progress);
     turn?.check();
-    finish?.(result);
     if (result.ok) rememberSession(adapter.provider, invocation, result.sessionId);
     return result;
   } finally {

@@ -10,7 +10,8 @@ import { PassThrough } from 'node:stream';
 import { runWorkflow } from '../scripts/workflow.mjs';
 import { runGemini, workerRequest } from '../scripts/gemini.mjs';
 import { snapshot, launch } from '../scripts/desktop.mjs';
-import { allowed } from '../scripts/workspace.mjs';
+import { parseRequest } from '../scripts/contracts.mjs';
+import { allowed, digest } from '../scripts/workspace.mjs';
 import { alive, cancelled, started, until, windows, workerFixture } from '../../../tests/windows-worker-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/workflow.mjs', import.meta.url));
@@ -467,8 +468,82 @@ test('only one competing desktop command consumes a pause even with identical wo
   const resume = { ...first.continuation, feedback: [finding] };
   const contenders = [mock(), mock()];
   const results = await Promise.all(contenders.map(deps => runWorkflow({ ...task, resume }, deps)));
-  assert.deepEqual(results.map(r => r.reason).sort(), ['review_passed', 'stale_continuation']);
+  assert.equal(results.filter(r => r.reason === 'review_passed').length, 1);
+  assert.ok(results.some(r => ['stale_continuation', 'workspace_busy'].includes(r.reason)));
+  assert.equal((await runWorkflow({ ...task, resume }, mock())).reason, 'stale_continuation');
   assert.equal(contenders.flatMap(deps => deps.requests).length, 1);
+});
+
+test('other workspaces and read-only tasks leave an acceptance valid, later write attempts supersede it', async t => {
+  const { task, cwd } = project(t);
+  const other = project(t);
+  const first = await runWorkflow(task, mock());
+  const read = { mode: 'delegate', action: 'analyze', cwd, goal: 'inspect' };
+  assert.equal((await runWorkflow(read, delegateMock())).status, 'completed');
+  assert.equal((await runWorkflow(other.task, mock())).status, 'ready_for_acceptance');
+  const accept = result => runWorkflow({ ...task, resume: { ...result.pause, ...acceptance } }, mock());
+  assert.equal((await accept(first)).status, 'accepted');
+  for (const outcome of ['failed', 'cancelled', 'ready_for_acceptance']) {
+    const old = await runWorkflow(task, mock());
+    const next = await runWorkflow(task, mock({ execute() {
+      if (outcome === 'failed') throw new Error('unknown write result');
+      if (outcome === 'cancelled') return { code: 1, result: { abortedReason: 'user_interrupt' } };
+    } }));
+    assert.equal(next.status, outcome);
+    assert.equal((await accept(old)).reason, 'superseded_write');
+    const repair = { ...old.continuation, feedback: [finding] };
+    assert.equal((await runWorkflow({ ...task, resume: repair }, mock())).reason, 'superseded_write');
+  }
+});
+
+test('a concurrent write blocks signing and dispatch until the workspace is released', async t => {
+  const { task } = project(t);
+  const first = await runWorkflow(task, mock());
+  const sign = { ...task, resume: { ...first.pause, ...acceptance } };
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const writer = runWorkflow(task, mock({ async execute() { started.resolve(); await release.promise; } }));
+  await started.promise;
+  try {
+    const deps = mock();
+    assert.equal((await runWorkflow(sign, deps)).reason, 'workspace_busy');
+    assert.equal((await runWorkflow(task, deps)).reason, 'workspace_busy');
+    assert.deepEqual(deps.requests, []);
+  } finally { release.resolve(); }
+  const latest = await writer;
+  assert.equal((await runWorkflow(sign, mock())).reason, 'superseded_write');
+  assert.equal((await runWorkflow({ ...task, resume: { ...latest.pause, ...acceptance } }, mock())).status, 'accepted');
+});
+
+test('missing write markers and legacy pauses cannot be accepted or replayed, but may be cancelled', async t => {
+  const { task } = project(t);
+  const { pause } = await runWorkflow(task, mock());
+  const data = JSON.parse(fs.readFileSync(path.join(directory, pause.checkpoint + '.json'), 'utf8'));
+  const marker = fs.readdirSync(directory).find(f => f.endsWith('.write') &&
+    fs.readFileSync(path.join(directory, f), 'utf8') === data.writeId);
+  fs.unlinkSync(path.join(directory, marker));
+  const deps = mock();
+  const resume = fields => runWorkflow({ ...task, resume: { ...pause, ...fields } }, deps);
+  assert.equal((await resume(acceptance)).reason, 'superseded_write');
+  delete data.writeId;
+  data.guardRun = randomUUID();
+  const checkpoint = digest([pause.workflowId, appThread, parseRequest(task).task, data, ...pause.plannedPaths]);
+  fs.writeFileSync(path.join(directory, checkpoint + '.json'), JSON.stringify(data), { flag: 'wx' });
+  assert.equal((await resume({ checkpoint, ...acceptance })).reason, 'unverifiable_write');
+  assert.equal((await resume({ checkpoint, feedback: [finding] })).reason, 'unverifiable_write');
+  assert.equal((await resume({ checkpoint, action: 'cancel' })).status, 'cancelled');
+  assert.deepEqual(deps.calls, []);
+});
+
+test('an interrupted resume consumes only the validated ticket and never dispatches', async t => {
+  const { task } = project(t);
+  const { pause } = await runWorkflow(task, mock());
+  const request = { ...task, resume: { ...pause, feedback: [finding] } };
+  const deps = { ...mock(), signal: AbortSignal.abort() };
+  await runWorkflow({ ...request, goal: 'wrong task' }, deps);
+  assert.ok(fs.existsSync(path.join(directory, pause.checkpoint + '.json')));
+  assert.equal((await runWorkflow(request, deps)).status, 'cancelled');
+  assert.equal((await runWorkflow(request, mock())).reason, 'stale_continuation');
+  assert.deepEqual(deps.calls, []);
 });
 
 test('a late workspace change or an in-repository checkpoint cannot be handed off for acceptance', async t => {

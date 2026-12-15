@@ -178,7 +178,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
     settings,
     stdinPrompt: userPrompt,
     stdinPayload,
-    sessionId, capacityThreshold, workspaceRoot: options.workspaceRoot, workflowMode: options.workflowMode ?? 'collaborate'
+    sessionId, capacityThreshold, workflowMode: options.workflowMode ?? 'collaborate'
   };
 }
 

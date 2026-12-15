@@ -57,8 +57,8 @@ export function workerRequest(task, plan, feedback, sessionId, extraPaths = [], 
     workflowMode: task.mode ?? 'collaborate', taskAction: task.action ?? 'execute',
     mode: sessionId ? 'resume' : task.action ?? 'execute', ...(sessionId ? { sessionId } : {}),
     ...(task.review && !sessionId ? { review: task.review } : {}),
-    cwd, workspaceRoot: baseline?.root, prompt, progress: true, readOnly, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
-    denyRules: ['command(regex:.*workflow\\.mjs.*)', 'command(regex:.*accept\\.mjs.*)'],
+    cwd, prompt, progress: true, readOnly, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
+    denyRules: ['command(regex:.*workflow\\.mjs.*)'],
     outputSchema: JSON.stringify(outputSchema(delegated ? delegateSchema : reportSchema))
   };
 }

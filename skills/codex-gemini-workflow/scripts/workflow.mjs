@@ -3,8 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Command, MemorySaver } from '@langchain/langgraph';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { bindCodexTurn, interruptMarker } from '../../gemini-worker/scripts/codex-turn.mjs';
-import { matchesAcceptance, turnGuard } from '../../gemini-worker/scripts/guard.mjs';
-import { consume, readPause, restorePause, savePause } from './checkpoints.mjs';
+import { consume, readPause, reserveWorkspace, restorePause, savePause } from './checkpoints.mjs';
 import { eventStream, terminalType } from './events.mjs';
 import { limit, parseRequest } from './contracts.mjs';
 import { buildGraph, recursionLimit } from './graph.mjs';
@@ -16,26 +15,28 @@ async function prepareResume(runtime, resume, saver, config) {
   const saved = readPause(resume, runtime);
   if (!saved) return stop('blocked', 'stale_continuation');
   runtime.plannedPaths = resume.plannedPaths;
-  const { turnId, guardRun, checkpoint, kind } = saved;
-  const previous = turnGuard(threadId, turnId);
+  runtime.pendingResume = resume;
+  poll();
+  const { turnId, writeId, checkpoint, kind } = saved;
   const action = resume.action ?? (task.mode === 'delegate' ? 'reply' : 'rework');
-  if (previous.cancelled() || fs.existsSync(interruptMarker(threadId, turnId))) {
+  if (fs.existsSync(interruptMarker(threadId, turnId)) || runtime.wasInterrupted?.(turnId)) {
     consume(resume, directory);
     return stop('cancelled', 'user_interrupt');
   }
   if (action !== 'cancel') {
+    if (task.action === 'execute' && resume.roundsUsed) {
+      if (!writeId) return stop('blocked', 'unverifiable_write');
+      const reason = reserveWorkspace(runtime, writeId);
+      if (reason) return stop('blocked', reason);
+    }
     const { changedFiles, expected, conflicts } = inspectWorkspace(runtime);
     last.changedFiles = changedFiles;
     if (expected !== checkpoint.channel_values.expected) return stop('blocked', 'stale_continuation');
     if (conflicts.length) return stop('blocked', 'scope_conflict', conflicts);
-    const guarded = guardRun && previous.state(task.mode);
-    if (guardRun && (guarded?.last?.id !== guardRun || guarded.running || guarded.superseded)) return stop('blocked', 'superseded_write');
     if (task.mode === 'delegate') {
       if (kind !== 'followup' || !resume.message) return stop('blocked', 'stale_continuation');
     } else if (action === 'accept') {
-      if (kind !== 'acceptance' || (guardRun && !matchesAcceptance(guarded.decision, resume))) {
-        return stop('blocked', 'desktop_acceptance_required');
-      }
+      if (kind !== 'acceptance') return stop('blocked', 'desktop_acceptance_required');
     } else {
       if (resume.roundsUsed >= limit) return stop('blocked', 'round_limit', resume.feedback);
       if ((action === 'decide') !== (kind === 'decision')) return stop('blocked', 'decision_required');
@@ -45,13 +46,14 @@ async function prepareResume(runtime, resume, saver, config) {
   await restorePause(saver, config, saved);
   poll();
   if (!consume(resume, directory)) return stop('blocked', 'stale_continuation');
+  runtime.pendingResume = undefined;
   const resolved = resume.decisions ? { ...task, decisions: [...task.decisions, ...resume.decisions] } : task;
   return new Command({ resume: { task: resolved, action, message: resume.message, feedback: resume.feedback, changedFiles: last.changedFiles } });
 }
 
 export async function runWorkflow(input, options = {}) {
   const start = Date.now();
-  const { threadId, turnId, guard, signal = new AbortController().signal, check, stderr = process.stderr,
+  const { threadId, turnId, signal = new AbortController().signal, check, stderr = process.stderr,
     progress = event => stderr.write(JSON.stringify(event) + '\n') } = options;
   const poll = () => { check?.(); signal.throwIfAborted(); };
   const runtime = { ...options, poll, last: initial() };
@@ -78,8 +80,8 @@ export async function runWorkflow(input, options = {}) {
 
   try {
     if (process.env.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
-    poll();
     const { task, resume } = parseRequest(input);
+    if (!resume) poll();
     if (!isMainEntry(import.meta.url) && (!options.worker || (task.mode === 'collaborate' && !options.codex))) {
       throw new Error('Use the desktop workflow to start production providers.');
     }
@@ -112,28 +114,12 @@ export async function runWorkflow(input, options = {}) {
         return finish({ ...state, changedFiles: current.changedFiles,
           ...stop('blocked', 'workspace_changed', current.conflicts) });
       }
-      let guardRun = null;
-      if (task.action === 'execute' && state.roundsUsed && guard?.enabled()) {
-        const { last: latest, superseded } = guard.state(task.mode) ?? {};
-        if (superseded || latest?.workflow !== process.pid || latest.sessionId !== state.sessionId) {
-          return finish({ ...state, ...stop('blocked', 'superseded_write') });
-        }
-        guardRun = latest.id;
-      }
       ticket = await savePause(saver, config, kind, {
-        workflowId, task: state.task, threadId, turnId, guardRun, directory: options.directory,
+        workflowId, task: state.task, threadId, turnId, writeId: runtime.writeId, directory: options.directory,
         root: (task.baseline ?? runtime.readBaseline).root,
         plannedPaths: state.implementationPlan?.paths ?? runtime.plannedPaths
       });
       poll();
-      if (guardRun && kind === 'acceptance') {
-        try { guard.markReviewed(state.sessionId); }
-        catch (error) {
-          consume(ticket, options.directory);
-          ticket = undefined;
-          return finish({ ...state, ...stop('blocked', error.message) });
-        }
-      }
     }
     return finish(state);
   } catch (error) {
@@ -141,9 +127,12 @@ export async function runWorkflow(input, options = {}) {
     await runtime.active?.catch(() => {});
     if (ticket) { consume(ticket, options.directory); ticket = undefined; }
     check?.();
+    if (signal.aborted && runtime.pendingResume) consume(runtime.pendingResume, options.directory);
     const failure = signal.aborted ? stop('cancelled', 'user_interrupt') :
       stop(capacity.test(error.message) ? 'model_at_capacity' : 'failed', error.message, runtime.last.feedback);
     return finish({ ...runtime.last, ...failure }, { rescan: true });
+  } finally {
+    runtime.lease?.release();
   }
 }
 
@@ -171,11 +160,9 @@ if (isMainEntry(import.meta.url)) {
     process.stdin.setEncoding('utf8');
     for await (const chunk of process.stdin) raw += chunk;
     const result = await runWorkflow(JSON.parse(raw), {
-      threadId: args[1], turnId: args[2], check: turn.check, signal: controller.signal, guard: turn.guard
+      threadId: args[1], turnId: args[2], check: turn.check, wasInterrupted: turn.wasInterrupted, signal: controller.signal
     });
-    const guardActive = turn.guard.enabled();
-    if (guardActive && result.status === 'cancelled') turn.guard.hook('Interrupt');
-    const output = JSON.stringify({ ...result, guardActive }) + '\n';
+    const output = JSON.stringify(result) + '\n';
     if (result.status === 'cancelled') {
       // Exit closes the last kill-on-close Job handle even if inherited pipes remain open.
       process.stdout.write(output, () => process.exit(1));
