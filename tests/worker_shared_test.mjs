@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { execFileSync } from 'node:child_process';
+import cp, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { test, after } from 'node:test';
 import { alive, started, until, windows, workerFixture } from './windows-worker-fixture.mjs';
 
@@ -26,7 +27,7 @@ const { runCodex } = await import('../skills/codex-worker/scripts/run-codex.mjs'
 const { runGemini } = await import('../skills/codex-gemini-workflow/worker/run-gemini.mjs');
 const { acquireSlot } = await import('../shared/worker/state.mjs');
 const { buildWorkerPreamble } = await import('../shared/worker/prompt.mjs');
-const env = { ...process.env, CODEX_HOME: fixture, CODEX_BIN: process.execPath };
+const env = { ...process.env, CODEX_HOME: fixture, CODEX_BIN: process.execPath, AGENT_TOOLBOX_PROXY_MODE: 'inherit' };
 const common = { cwd: fixture, prompt: 'Check behavior.' };
 
 function mock(events, code = 0, onStart) {
@@ -60,6 +61,37 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
   const success = mock([init, message, done]);
   const dry = options => run({ ...common, ...options, dryRun: true }, env,
     { spawnFn() { assert.fail('Unexpected spawn'); } });
+
+  test(name + ' applies system settings only at spawn and masks proxy diagnostics', windows, async t => {
+    const parent = { ...env, AGENT_TOOLBOX_PROXY_MODE: 'system', HTTPS_PROXY: 'http://old.invalid:88' };
+    const endpoint = 'http://user:private@proxy.invalid:3128';
+    const original = cp.spawnSync;
+    let queries = 0;
+    const stub = t.mock.method(cp, 'spawnSync', (bin, args, options) => {
+      if (path.basename(bin) !== 'reg.exe') return original(bin, args, options);
+      queries++;
+      return { status: 0, stdout: 'ProxyEnable    REG_DWORD    0x1\r\nProxyServer    REG_SZ    ' + endpoint };
+    });
+    syncBuiltinESMExports();
+    t.after(() => { stub.mock.restore(); syncBuiltinESMExports(); });
+    const preview = await run({ ...common, dryRun: true }, parent);
+    assert.equal(queries, 0);
+    const echo = codex ? { type: 'error', message: endpoint } : { event: 'error', message: endpoint };
+    const fake = mock([init, echo, message, done], 0, child => {
+      child.stderr.write('proxy failed ' + endpoint.slice(0, 15));
+      child.stderr.end(endpoint.slice(15));
+    });
+    const result = await run(common, parent, { spawnFn(bin, args, options) {
+      assert.equal(options.env.HTTPS_PROXY, endpoint);
+      assert.equal(options.env.HTTP_PROXY, endpoint);
+      return fake.spawnFn();
+    } });
+    assert.equal(queries, 1);
+    assert.equal(parent.HTTPS_PROXY, 'http://old.invalid:88');
+    assert.equal(result.stderr, 'proxy failed [proxy]');
+    assert.ok(result.errors.some(value => value.includes('[proxy]')));
+    assert.doesNotMatch(JSON.stringify([preview, result]), /private@|proxy\.invalid|old\.invalid/);
+  });
 
   test(name + ' carries the shared brief through investigation, challenge and authorized edits', async () => {
     const stages = [

@@ -6,6 +6,10 @@ On Windows the Worker resolves an absolute executable path before spawning. An e
 
 Run `node scripts/run-codex.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
 
+## Windows proxy
+
+`AGENT_TOOLBOX_PROXY_MODE` defaults to `auto`, which preserves explicit proxy variables and otherwise checks the current user's manual Windows proxy. Use `system` to follow changing ports or `inherit` to skip discovery. See [proxy modes and bypass rules](../../../README.md#windows-worker-代理).
+
 ## Stop and cancellation
 
 On Windows, run `node install.mjs antigravity` from the repository root. This adds a named `Stop` hook to `~/.gemini/config/hooks.json` alongside existing groups. Reopen AGY if the new group is missing from `/hooks`.

@@ -41,7 +41,7 @@ function fixture(t) {
   function records() {
     return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
   }
-  const env = { NODE_OPTIONS: '--import=' + preload.href, AGY_BIN: 'fixture-agy', AGY_LOG: log, USERPROFILE: tmp, HOME: tmp, CODEX_HOME: tmp,
+  const env = { AGENT_TOOLBOX_PROXY_MODE: 'inherit', NODE_OPTIONS: '--import=' + preload.href, AGY_BIN: 'fixture-agy', AGY_LOG: log, USERPROFILE: tmp, HOME: tmp, CODEX_HOME: tmp,
     CODEX_THREAD_ID: thread, TMP: tmp, TEMP: tmp, TMPDIR: tmp };
   let directory, stats;
   function begin(task, extra = {}, turn = randomUUID(), options) {
@@ -434,6 +434,24 @@ test('separate invocations never share a process even in the same App turn and d
   assert.equal(new Set(records().map(r => r.agy)).size, 2);
   assert.equal(new Set(records().map(r => r.worker)).size, 2);
   await reaped(records());
+});
+
+test('delegate and collaborative IPC apply the proxy mode per AGY launch without exposing credentials', windows, async t => {
+  const { task, start } = fixture(t);
+  const read = { cwd: task.cwd, mode: 'delegate', action: 'analyze', goal: 'Inspect' };
+  const launch = async (input, port, mode = 'system') => {
+    const result = await start(input, { AGENT_TOOLBOX_PROXY_MODE: mode, FIXTURE_PROXY: String(port),
+      HTTPS_PROXY: 'http://old.invalid:123', NO_PROXY: 'local' });
+    assert.doesNotMatch(JSON.stringify(result), /fixture:secret|proxy\.invalid|old\.invalid/);
+    assert.equal(result.status, input.action === 'plan' ? 'planned' : 'completed', result.reason);
+    return result;
+  };
+  await launch(read, 8111);
+  const plan = planFor(task);
+  const proposal = await launch(plan, 8222);
+  const followup = await launch({ ...plan, resume: { ...proposal.continuation, ...reply } }, 8333, 'inherit');
+  const done = await launch(handoff(task, followup), 8444);
+  assert.equal(done.sessionId, proposal.sessionId);
 });
 
 test('both Worker transports distinguish provider throttling from ordinary diagnostic text', windows, async t => {

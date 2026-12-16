@@ -11,6 +11,13 @@ const resumed = args.includes('--conversation');
 if (resumed) assert.equal(args[args.indexOf('--conversation') + 1], SESSION);
 assert.equal(process.env.CODEX_GEMINI_CHILD, 'agy');
 assert.ok(!process.env.NO_MODELS);
+if (process.env.FIXTURE_PROXY) {
+  const inherit = process.env.AGENT_TOOLBOX_PROXY_MODE === 'inherit';
+  const expected = inherit ? 'http://old.invalid:123' : 'http://fixture:secret@proxy.invalid:' + process.env.FIXTURE_PROXY;
+  assert.ok(process.env.HTTPS_PROXY === expected, 'Unexpected child proxy');
+  assert.ok(process.env.NO_PROXY === (inherit ? 'local' : 'local,.bypass.invalid'), 'Unexpected child bypass list');
+  console.error('Diagnostic for ' + expected);
+}
 assert.ok(args.includes('--sandbox') && args.includes('--json-schema'));
 const planning = process.env.PLANNING === '1';
 assert.equal(args.includes('accept-edits'), !planning && (!delegated || delegated === 'execute'));

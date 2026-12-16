@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { createTranscript, summarize } from '../../../shared/worker/result.mjs';
+import { workerProxyEnv, proxyRedactor } from '../../../shared/worker/windows-proxy.mjs';
 import { acquireSlot, rememberSession } from '../../../shared/worker/state.mjs';
 import { bindCodexTurn } from '../scripts/codex-turn.mjs';
 import { buildGeminiInvocation, geminiAdapter } from './gemini-adapter.mjs';
@@ -85,8 +86,10 @@ export function serveTask(validateRequest) {
   function launch(invocation) {
     // acquireSlot releases on the dedicated Worker's exit, even on cancellation.
     acquireSlot('gemini');
+    const childEnv = workerProxyEnv(env);
+    const redact = proxyRedactor(childEnv);
     child = spawnAgy(invocation.command, invocation.args, {
-      cwd: invocation.cwd, env, windowsHide: true, stdio: 'pipe'
+      cwd: invocation.cwd, env: childEnv, windowsHide: true, stdio: 'pipe'
     });
     child.once('spawn', () => send({ type: 'activity', agyStarts: 1, agyReuses: 0 }));
     child.on('error', fail);
@@ -103,7 +106,7 @@ export function serveTask(validateRequest) {
       const lines = createInterface({ input: stream, crlfDelay: Infinity });
       lines.on('error', fail);
       lines.on('line', line => {
-        try { receive(line, stream === child.stderr); } catch (error) { fail(error); }
+        try { receive(redact(line), stream === child.stderr); } catch (error) { fail(error); }
       });
     }
     child.stdout.once('close', () => {

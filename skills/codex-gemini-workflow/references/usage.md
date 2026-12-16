@@ -2,6 +2,8 @@
 
 安装和登录要求见 [README](../../../README.md#gemini-委托与协作)。桌面主会话按 [Skill](../SKILL.md#先判断用户意图) 选择模式和推理强度。以下为桌面请求，勿传内部 Worker 的 `readOnly`、`progress` 等字段。
 
+Windows 代理默认优先使用已有环境变量。需要跟随系统代理端口变化时，在启动 Codex App 的环境中设置 `AGENT_TOOLBOX_PROXY_MODE=system`。设置为 `inherit` 可跳过查询。委托、规划和续接使用同一套[代理规则](../../../README.md#windows-worker-代理)。
+
 ## 准备任务
 
 在持久 Node REPL 中从真实路径导入 `desktop.mjs`。下例使用默认技能目录。若设置了 `CODEX_HOME`，将 `home` 的输入换成当前技能清单中 `codex-gemini-workflow/SKILL.md` 所在目录。每次启动传当前 `nodeRepl.requestMeta`，由入口读取 App 的 `thread_id` 和 `turn_id`。若当前 REPL 在升级前已加载旧入口，给导入地址加 `?terminal` 重新导入，保留现有任务句柄。

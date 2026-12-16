@@ -115,6 +115,18 @@ Windows 上需要 Node.js 22+ 和 npm。首次安装或拉取更新后，在仓�
 - [桌面调用、联合规划和续接](skills/codex-gemini-workflow/references/usage.md) · [运行统计](skills/codex-gemini-workflow/references/usage.md#运行统计)
 - [流程图、会话交接和验证范围](docs/codex-gemini-workflow-plan.md)
 
+### Windows Worker 代理
+
+Codex Worker 和 Gemini 工作流共用环境变量 `AGENT_TOOLBOX_PROXY_MODE`。把它设在启动 Antigravity 或 Codex App 的环境中。每次启动模型 CLI 时应用一次，覆盖委托、联合规划、执行和续接。只调整子进程环境，系统设置和父进程保持原样。
+
+| 取值 | 行为 |
+| --- | --- |
+| `auto`（默认） | 已有非空的 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY` 时直接继承，变量名忽略大小写。否则读取当前 Windows 用户的手动代理。 |
+| `system` | 每次启动重新读取手动代理，适合代理端口经常变化的情况。确认已关闭时清除继承的三个代理变量，保留 `NO_PROXY`。读取失败或地址无效时保留原环境。 |
+| `inherit` | 原样继承环境，跳过系统代理查询。 |
+
+支持单一地址、按 HTTP 和 HTTPS 分开设置的地址及 SOCKS 代理。系统例外列表中的主机、IP、端口和 `*.example.com` 等域名后缀合并到 `NO_PROXY`。`<local>` 仅映射到 `localhost`、`127.0.0.1` 和 `::1`。复杂通配符、PAC 脚本和 WPAD 自动发现暂不支持。预览不会查询代理，Worker 会遮盖 CLI 输出中回显的已配置代理地址。
+
 ### Windows 停止联动
 
 两个 Worker 共用 `shared/worker/job.mjs` 的 Windows 进程管理逻辑。每次受管调用由专用 Node 进程通过 Koffi 创建私有 Job Object，在启动 CLI 前绑定自身。正常退出、异常退出或被强制终止时，Windows 会回收这一组进程。已写入的文件会保留。绑定失败时不会启动 CLI。普通模块导入、`--protocol` 和 `dryRun` 不加载原生库。
@@ -170,7 +182,7 @@ node --test skills/codex-gemini-workflow/progress/test.mjs
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs skills/codex-gemini-workflow/tests/desktop_test.mjs
 
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs
+node --test tests/worker_shared_test.mjs tests/windows_proxy_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs
 
 # Windows 共享停止钩子，使用隔离环境，不连接 SSH
 node --test skills/claude-consult/tests/interrupt_test.mjs
