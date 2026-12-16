@@ -8,7 +8,7 @@ import { workerRequest } from './gemini.mjs';
 import { workerFailure } from './provider-status.mjs';
 import { runWorkerOnce } from './worker-client.mjs';
 import { initial, stop } from './state.mjs';
-import { allowed, digest, inspectWorkspace } from './workspace.mjs';
+import { allowed, inspectWorkspace, workspaceDigest, workspaceRoots, workspaces } from './workspace.mjs';
 
 function evidenceGaps(task, report, review, files) {
   const gaps = [];
@@ -63,6 +63,7 @@ export function createNodes(runtime) {
         const data = {};
         const activity = value => {
           if (config.signal.aborted) return;
+          runtime.retrieval?.observe(stage, round, value);
           Object.assign(data, counters(value));
           emit('activity', stage, round, activityData(value), source);
         };
@@ -89,6 +90,7 @@ export function createNodes(runtime) {
         if (sdk) {
           data.usage = usage.sdk.at(-1)?.usage;
           data.outcome = update.assessment?.status ?? update.implementationPlan?.status ?? update.status;
+          if (update.implementationPlan) data.planTotal = update.implementationPlan.steps.length;
           if (update.assessment) data.findings = update.assessment.findings.length;
         }
         if (update.workerResult) {
@@ -99,6 +101,7 @@ export function createNodes(runtime) {
           }
         }
         if (stage === 'baseline') data.valid = !update.status;
+        if (update.status) data.outcome ??= update.status;
         emit(stage === 'baseline' ? 'baseline_checked' : 'stage_completed', stage, round, data, source);
         return { stage, usage, ...update };
       })();
@@ -109,14 +112,16 @@ export function createNodes(runtime) {
   return {
     baseline: node('baseline', ({ task }) => {
       const { changedFiles, conflicts, expected } = inspectWorkspace(runtime);
-      if (task.baseline && expected !== digest(task.baseline)) return { changedFiles, ...stop('blocked', 'baseline_changed', changedFiles) };
+      if (task.baseline && expected !== workspaceDigest(workspaces(task).map(scope => scope.baseline))) {
+        return { changedFiles, ...stop('blocked', 'baseline_changed', changedFiles) };
+      }
       if (conflicts.length) return { changedFiles, ...stop('blocked', 'scope_conflict', conflicts) };
       return { changedFiles, expected };
     }),
 
     plan: node('plan', async ({ task, usage }, signal, activity) => {
-      codex ??= await createCodex(task.baseline.root);
-      const plan = await askCodex(codex, 'plan', { task }, signal, usage.sdk, activity);
+      codex ??= await createCodex(workspaceRoots(task));
+      const plan = await askCodex(codex, 'plan', { task }, signal, usage.sdk, activity, runtime.retrieval?.key);
       if (plan.status === 'blocked') return stop('blocked', 'decision_required', plan.blockers);
       const outside = plan.paths.filter(file => !allowed(task, file));
       if (outside.length) return stop('blocked', 'scope_conflict', outside);
@@ -149,7 +154,7 @@ export function createNodes(runtime) {
       if (!request.readOnly) beginWrite(runtime);
       const entry = { round, usage: null };
       usage.gemini.push(entry);
-      const response = await worker(request, { threadId, turnId, signal, activity, task, round });
+      const response = await worker(request, { threadId, turnId, signal, activity, task, round, retrievalKey: runtime.retrieval?.key });
       poll();
       const workerResult = validate(response, workerSchema, 'worker');
       entry.usage = tokens(workerResult.result.usage);
@@ -196,10 +201,10 @@ export function createNodes(runtime) {
 
     review: node('review', async (state, signal, activity) => {
       const { task, report, changedFiles, feedback, roundsUsed, usage } = state;
-      codex ??= await createCodex(task.baseline.root);
+      codex ??= await createCodex(workspaceRoots(task));
       const assessment = await askCodex(codex, 'review', {
         task, round: roundsUsed, report, previousFindings: feedback, changedFiles
-      }, signal, usage.sdk, activity);
+      }, signal, usage.sdk, activity, runtime.retrieval?.key);
       poll();
       const current = inspectWorkspace(runtime);
       if (state.expected !== current.expected) {

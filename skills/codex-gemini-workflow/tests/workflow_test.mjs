@@ -11,7 +11,7 @@ import { sdkOptions } from '../scripts/codex.mjs';
 import { runWorkflow } from '../scripts/workflow.mjs';
 import { workerRequest } from '../scripts/gemini.mjs';
 import { runWorkerOnce } from '../scripts/worker-client.mjs';
-import { snapshot, launch } from '../scripts/desktop.mjs';
+import { snapshot, launch, workspace } from '../scripts/desktop.mjs';
 import { buildGeminiInvocation } from '../worker/gemini-adapter.mjs';
 import { parseRequest } from '../scripts/contracts.mjs';
 import { isCapacityError, isModelAtCapacityText } from '../scripts/provider-status.mjs';
@@ -71,6 +71,8 @@ function mock({ reviews = [pass], planning = plan, execute, onRun, onProgress, t
       return { id, async run(prompt, { outputSchema, signal }) {
         const context = JSON.parse(prompt.split('\n').at(-1));
         assert.equal(options.workingDirectory, context.task.cwd);
+        assert.deepEqual(options.additionalDirectories?.map(dir => dir.replaceAll('\\', '/')),
+          context.task.additionalWorkspaces?.map(scope => scope.cwd));
         contexts.push(context);
         const stage = context.report ? 'review' : 'plan';
         calls.push(stage);
@@ -531,6 +533,96 @@ test('cancellation wins over late success in planning, writing, review and betwe
 
 const acceptance = { action: 'accept', diff: 'Inspected src/file.txt against the baseline',
   checks: 'node test.mjs passed with the empty key fixture' };
+
+test('downstream project is planned, protected, reviewed and accepted separately from the main project', async t => {
+  const a = project(t), b = project(t);
+  b.write('src/AGENTS.md', 'Keep downstream API compatibility.');
+  const extra = workspace(b.cwd, ['src'], ['src/private']);
+  const task = { ...a.task, allowedPaths: [], additionalWorkspaces: [extra] };
+  const root = extra.cwd.replaceAll('\\', '/');
+  const file = root + '/src/file.txt';
+  assert.ok(allowed(task, file));
+  assert.equal(allowed(task, 'src/file.txt'), false);
+  for (const name of [root + '/src/private/key', root + '/src/../user.txt', root + '/.git/HEAD',
+    root + '2/src/file.txt', '../B/src/file.txt', root + '/user.txt']) {
+    assert.equal(allowed(task, name), false, name);
+  }
+  const deps = mock({ planning: { ...plan, paths: [file] }, reviews: [{ ...pass, inspectedFiles: [file] }],
+    execute(request) {
+      assert.deepEqual(request.addDir, [extra.cwd]);
+      const invocation = buildGeminiInvocation(request);
+      assert.equal(invocation.args[invocation.args.indexOf('--add-dir') + 1], extra.cwd);
+      assert.equal(invocation.settings.allowNonWorkspaceAccess, false);
+      assert.ok(invocation.args.includes('--sandbox'));
+      const context = JSON.parse(request.prompt.split('\n').at(-1));
+      assert.equal(context.additionalWorkspaces[0].cwd, root);
+      assert.ok(context.additionalWorkspaces[0].protectedFiles.includes('user.txt'));
+      assert.deepEqual(context.allowedPaths, []);
+      assert.deepEqual(context.agentsFiles, [root + '/src/AGENTS.md']);
+      b.write('src/file.txt', 'downstream');
+      return { code: 0, result: { ...completed, structuredOutput: { ...report, files: [file] } } };
+    } });
+  const result = await runWorkflow(task, deps);
+  assert.equal(result.status, 'ready_for_acceptance', result.reason);
+  assert.deepEqual(result.changedFiles, [file]);
+  assert.deepEqual(deps.contexts[1].changedFiles, [file]);
+  assert.ok(deps.contexts.every(c => c.task.additionalWorkspaces[0].excludedPaths[0] === 'src/private'));
+  const resume = { ...result.pause, ...acceptance };
+  assert.equal((await runWorkflow({ ...task, additionalWorkspaces: [{ ...extra, allowedPaths: ['.'] }], resume },
+    mock())).reason, 'stale_continuation');
+  b.write('src/file.txt', 'outside change');
+  assert.equal((await runWorkflow({ ...task, resume }, mock())).reason, 'stale_continuation');
+  b.write('src/file.txt', 'downstream');
+  const signed = await runWorkflow({ ...task, resume }, mock());
+  assert.equal(signed.status, 'accepted');
+  assert.deepEqual(signed.changedFiles, [file]);
+});
+
+test('downstream roots cannot overlap, bypass dirty files, expand read-only tasks or take a busy repo', async t => {
+  const a = project(t), b = project(t);
+  const extra = workspace(b.cwd, ['.']);
+  const task = { ...a.task, mode: 'delegate', action: 'execute', additionalWorkspaces: [extra] };
+  for (const additionalWorkspaces of [[extra, extra], [workspace(a.cwd, ['.'])], [{ ...extra, allowedPaths: ['../'] }],
+    [{ ...extra, cwd: a.cwd }], [{ ...extra, allowedPaths: [] }]]) {
+    assert.throws(() => parseRequest({ ...task, additionalWorkspaces }));
+  }
+  assert.throws(() => parseRequest({ ...task, addDir: [b.cwd] }));
+  assert.throws(() => parseRequest({ mode: 'delegate', action: 'analyze', goal: 'read', cwd: a.cwd, additionalWorkspaces: [extra] }));
+  assert.equal(allowed(task, path.join(extra.cwd, 'user.txt')), false);
+  const file = extra.cwd.replaceAll('\\', '/') + '/src/file.txt';
+  const deps = delegateMock(async request => {
+    assert.deepEqual(request.addDir, [extra.cwd]);
+    const concurrent = await runWorkflow({ ...b.task, mode: 'delegate', action: 'execute' }, delegateMock());
+    assert.equal(concurrent.reason, 'workspace_busy');
+    b.write('src/file.txt', 'first');
+    a.write('src/file.txt', 'first');
+  });
+  const first = await runWorkflow(task, deps);
+  assert.equal(first.status, 'completed', first.reason);
+  assert.deepEqual(first.changedFiles, ['src/file.txt', file]);
+  const next = await runWorkflow({ ...b.task, baseline: snapshot(b.cwd), mode: 'delegate', action: 'execute' }, delegateMock());
+  assert.equal(next.status, 'completed');
+  const resumed = await runWorkflow({ ...task, resume: { ...first.continuation, message: 'continue' } }, delegateMock());
+  assert.equal(resumed.reason, 'superseded_write');
+  const stale = delegateMock();
+  assert.equal((await runWorkflow(task, stale)).reason, 'baseline_changed');
+  assert.equal(stale.calls.length, 0);
+});
+
+test('unauthorized downstream changes and missing downstream review evidence block completion', async t => {
+  const a = project(t), b = project(t);
+  const extra = workspace(b.cwd, ['src'], ['src/private']);
+  const task = { ...a.task, additionalWorkspaces: [extra] };
+  const file = extra.cwd.replaceAll('\\', '/') + '/src/file.txt';
+  const result = await runWorkflow(task, mock({ execute() { b.write('src/file.txt', 'unreviewed'); } }));
+  assert.equal(result.reason, 'incomplete_evidence');
+  assert.ok(result.unresolved.some(message => message.includes(file)));
+  b.write('src/file.txt', 'original');
+  const rejected = await runWorkflow({ ...task, mode: 'delegate', action: 'execute' },
+    delegateMock(() => { b.write('user.txt', 'unexpected'); }));
+  assert.equal(rejected.reason, 'scope_conflict');
+  assert.deepEqual(rejected.changedFiles, [extra.cwd.replaceAll('\\', '/') + '/user.txt']);
+});
 
 test('desktop decisions resume the interrupted stage, retaining the original authorization and session', async t => {
   const { task } = project(t);

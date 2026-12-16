@@ -12,22 +12,41 @@ const server = new McpServer({ name: 'gemini-progress', version: '1.0.0' });
 const resourceUri = 'ui://gemini-progress/task.html';
 const id = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.int().nonnegative();
-const text = z.string().max(120);
+const text = z.string().max(256);
+const row = z.object({ at: count, label: text, text, failed: z.boolean() });
+const planStep = z.object({ title: text, state: z.enum(['pending', 'active', 'done']) });
+// Only send task information to the card. Tool counters, logs and issues stay in the local snapshot.
 const schema = z.object({
-  id, name: text, calls: count, failures: count, round: count,
+  id, name: text, round: count,
   files: count.nullable(), checks: z.object({ total: count, failed: count }).nullable(),
   started: count, elapsed: count, updated: count, activity: count, phase: text,
   status: z.enum(['running', ...terminalStatuses]),
-  recent: z.array(z.object({ at: count, owner: text, label: text, text, round: count, failed: z.boolean() })).max(12)
+  recent: z.array(row).max(12),
+  // Snapshots from the previous version remain readable until they expire.
+  notice: text.optional(),
+  steps: z.array(z.object({ key: text, title: text, detail: text.optional(), active: text.optional(),
+    plan: z.array(planStep).max(6).optional(),
+    state: z.enum(['pending', 'active', 'done', 'waiting', 'blocked', 'stopped']) })).max(7).optional()
 });
 const config = {
-  inputSchema: { id }, outputSchema: schema.shape,
+  inputSchema: { id },
   annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false }
 };
-function load({ id }) {
+// Older snapshots also contain tool failures and generic invocations in recent activity.
+const generic = /^(?:已发起|已|正在)?(?:调用工具|调用 MCP 工具|运行终端命令|更新任务计划)(?:，|$)/;
+function load({ id }, show = false) {
   try {
     const data = schema.parse(readProgress(id));
-    return { structuredContent: data, content: [{ type: 'text', text: data.name + ' · ' + data.phase }] };
+    if (show) return {
+      content: [{ type: 'text', text: 'Gemini 进度卡片已创建。' }],
+      _meta: { progressId: id }
+    };
+    data.recent = data.recent.filter(row => (!row.failed || row.label === '检查' || row.label === '结果') &&
+      !generic.test(row.text));
+    for (const step of data.steps ?? []) {
+      if (step.active && generic.test(step.active)) delete step.active;
+    }
+    return { structuredContent: data, content: [] };
   } catch {
     return { isError: true, content: [{ type: 'text', text: '当前进度不可用或已过期。请查看原工作流结果。' }] };
   }
@@ -35,11 +54,11 @@ function load({ id }) {
 registerAppTool(server, 'show_progress', {
   ...config, title: 'Gemini 任务进度', description: '仅在已启动的 Gemini 工作流返回 cardId 后调用一次。只读展示该任务，不会启动或续接任务。',
   _meta: { ui: { resourceUri } }
-}, load);
+}, args => load(args, true));
 registerAppTool(server, 'get_progress', {
-  ...config, title: '读取任务进度', description: '供进度卡片读取当前任务的最新摘要。',
+  ...config, outputSchema: schema.shape, title: '读取任务进度', description: '供进度卡片读取当前任务的最新摘要。',
   _meta: { ui: { visibility: ['app'] } }
-}, load);
+}, args => load(args));
 
 async function renderHtml() {
   const { outputFiles } = await build({

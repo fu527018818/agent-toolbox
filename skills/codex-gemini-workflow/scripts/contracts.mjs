@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
-import { relativeFile } from './workspace.mjs';
+import { validScopes } from './workspace.mjs';
 
 export const limit = 5;
 const text = z.string().refine(value => Boolean(value.trim()));
@@ -23,13 +23,14 @@ export const workerSchema = z.object({
   code: z.int().nullable(),
   result: z.looseObject({ errors: z.array(z.unknown()).optional(), deniedActions: z.array(z.unknown()).optional() })
 });
+const baseline = z.strictObject({ root: text, head: text, branch: text,
+  files: z.array(z.strictObject({ path: text, status: text, hash: text })) });
+const downstream = z.strictObject({ cwd: text, allowedPaths: strings.min(1), excludedPaths: strings.default([]), baseline });
 const implementation = z.strictObject({
   authorized: z.literal(true), cwd: text, goal: text, decisions: strings,
-  allowedPaths: strings.min(1), excludedPaths: strings, acceptance: strings.min(1), checks: strings,
-  baseline: z.strictObject({ root: text, head: text, branch: text,
-    files: z.array(z.strictObject({ path: text, status: text, hash: text })) })
+  allowedPaths: strings, excludedPaths: strings, acceptance: strings.min(1), checks: strings,
+  baseline, additionalWorkspaces: z.array(downstream).min(1).optional()
 });
-const scoped = task => [...task.allowedPaths, ...task.excludedPaths].every(rule => rule === '.' || relativeFile(rule));
 const readTask = z.strictObject({
   mode: z.literal('delegate'), action: z.literal('analyze'), cwd: text, goal: text
 });
@@ -38,10 +39,10 @@ const reviewTarget = z.strictObject({
   commit: ref.optional(), base: ref.optional(), uncommitted: z.literal(true).optional(), title: text.optional()
 }).refine(value => [value.commit, value.base, value.uncommitted].filter(Boolean).length <= 1);
 export const requestSchema = z.union([
-  implementation.extend({ mode: z.literal('collaborate'), action: z.literal('execute') }).refine(scoped),
+  implementation.extend({ mode: z.literal('collaborate'), action: z.literal('execute') }).refine(validScopes),
   implementation.extend({ mode: z.literal('delegate'), action: z.literal('execute'),
     acceptance: strings.default([]), checks: strings.default([]), decisions: strings.default([]),
-    excludedPaths: strings.default([]) }).refine(scoped),
+    excludedPaths: strings.default([]) }).refine(validScopes),
   readTask.extend({ effort: z.enum(['low', 'medium', 'high']).optional() }),
   readTask.extend({ action: z.literal('review'), review: reviewTarget.optional() })
 ]).refine(task => path.isAbsolute(task.cwd));

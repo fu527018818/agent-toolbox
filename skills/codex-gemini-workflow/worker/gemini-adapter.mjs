@@ -4,6 +4,7 @@ import { normalizeRequest, reviewTarget } from '../../../shared/worker/request.m
 import { buildPrompt } from '../../../shared/worker/prompt.mjs';
 import { isModelAtCapacityText } from '../scripts/provider-status.mjs';
 import { toolActivity } from './tool-activity.mjs';
+import { trackRetries } from '../scripts/activity.mjs';
 
 export { isModelAtCapacityText };
 
@@ -169,7 +170,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
   return {
     command: env.AGY_BIN || 'agy',
     args,
-    cwd,
+    cwd, addDir: options.addDir,
     mode,
     effort,
     readOnly,
@@ -181,7 +182,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
 }
 
 const toolSteps = new WeakMap();
-function consume(result, event, report, cwd) {
+function consume(result, event, report, cwd, addDir) {
   result.deniedActions ??= [];
   result.status ??= null;
   result.numTurns ??= null;
@@ -189,18 +190,22 @@ function consume(result, event, report, cwd) {
     result.sessionId = event.conversation_id ?? null;
   } else if (event.event === 'step_update' && event.step_update) {
     const step = event.step_update;
-    if ((step.tool_info || step.tool_name) && Number.isSafeInteger(step.step_index) && step.step_index >= 0) {
-      if (!toolSteps.has(result)) toolSteps.set(result, { calls: new Map(), failures: new Set() });
-      const { calls, failures } = toolSteps.get(result);
-      const current = toolActivity(step, cwd);
+    if ((step.tool_info || step.tool_name || toolSteps.get(result)?.calls.has(step.step_index)) &&
+        Number.isSafeInteger(step.step_index) && step.step_index >= 0) {
+      if (!toolSteps.has(result)) toolSteps.set(result, { calls: new Map(), failures: new Set(), retry: trackRetries() });
+      const { calls, failures, retry } = toolSteps.get(result);
+      const current = toolActivity(step, cwd, retry, addDir);
       const previous = calls.get(step.step_index);
       if (current.tool === 'other' && previous) current.tool = previous.tool;
       if (current.tool === 'command' && ['test', 'search'].includes(previous?.tool)) current.tool = previous.tool;
-      current.file ??= previous?.file;
+      if (current.operation === 'search' && previous?.operation) current.operation = previous.operation;
+      for (const key of ['file', 'operation', 'focus', 'plan', 'planTotal', 'planDone', 'exitCode', 'matches', 'cause']) {
+        if (previous?.[key] != null) current[key] ??= previous[key];
+      }
       if (current.status === 'failed') failures.add(step.step_index);
       const finished = previous && ['completed', 'failed'].includes(previous.status);
-      const changed = !previous || (!finished && (current.status !== previous.status || current.file !== previous.file ||
-        current.tool !== previous.tool)) || (current.status === 'failed' && previous.status !== 'failed');
+      const changed = !previous || (!finished && Object.keys(current).some(key => current[key] !== previous[key])) ||
+        (current.status === 'failed' && previous.status !== 'failed');
       if (changed) calls.set(step.step_index, current);
       result.toolCalls = calls.size;
       result.toolFailures = failures.size;

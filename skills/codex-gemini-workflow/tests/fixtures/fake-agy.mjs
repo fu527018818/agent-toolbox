@@ -5,6 +5,8 @@ import { createInterface } from 'node:readline';
 
 const { DELEGATE: delegated, AGY_LOG, FAULT, SESSION = 'gemini-id' } = process.env;
 const args = process.argv.slice(2);
+const extra = args.includes('--add-dir') ? args[args.indexOf('--add-dir') + 1].replaceAll('\\', '/') : '';
+const target = (extra ? extra + '/' : '') + (delegated ? 'other.txt' : 'hello.txt');
 const resumed = args.includes('--conversation');
 if (resumed) assert.equal(args[args.indexOf('--conversation') + 1], SESSION);
 assert.equal(process.env.CODEX_GEMINI_CHILD, 'agy');
@@ -35,6 +37,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   const input = JSON.parse(line);
   assert.equal(input.event, 'user');
   const prompt = input.message.content;
+  if (extra) {
+    const context = JSON.parse(prompt.split('\n').at(-1));
+    assert.equal(context.additionalWorkspaces[0].cwd, extra);
+    assert.deepEqual(context.allowedPaths, []);
+  }
   const second = resumed || seq > 0;
   if (delegated) {
     assert.match(prompt, /You own technical decisions/);
@@ -42,9 +49,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (delegated === 'review' && !second) assert.match(prompt, /git show HEAD/);
   } else if (second) {
     const context = JSON.parse(prompt.split('\n').at(-1));
-    assert.ok(context.feedback.length && context.allowedPaths[0] === 'hello.txt');
+    assert.ok(context.feedback.length && (extra || context.allowedPaths[0] === 'hello.txt'));
   }
-  if (args.includes('accept-edits')) fs.writeFileSync(delegated ? 'other.txt' : 'hello.txt', second ? 'Hello again' : 'Hello');
+  if (args.includes('accept-edits')) fs.writeFileSync(target, second ? 'Hello again' : 'Hello');
   record({ kind: 'input', seq: ++seq, resumed, agy: process.pid, worker: process.ppid, child: descendant?.pid });
   if (FAULT === 'partial') process.exit(8);
   if (FAULT === 'capacity') { console.error('quota exceeded'); continue; }
@@ -53,6 +60,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (FAULT === 'broken') { console.log('{incomplete'); continue; }
   if (FAULT === 'busy') continue;
   if (seq === 1) send({ event: 'init', conversation_id: SESSION });
+  if (process.env.RETRIEVAL_TEST) {
+    assert.doesNotMatch(prompt, /retrievalKey|targetId/);
+    for (const step_index of [2, 3]) {
+      send({ event: 'step_update', step_update: { step_index, state: 'ACTIVE',
+        tool_info: { name: 'read_file', parameters: { Path: 'private-file.txt' } } } });
+      send({ event: 'step_update', step_update: { step_index, state: 'DONE' } });
+    }
+  }
   if (process.env.CARD_TEST) {
     function tool(step_index, name, parameters, state) {
       send({ event: 'step_update', step_update: { step_index, state,
@@ -71,7 +86,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   send({ event: 'step_update', step_update: { step_index: 1, tool_info: { name: 'private tool' } } });
   const structured_output = delegated ? {
     status: 'completed', message: second ? 'continued' : 'done', questions: [], checks: []
-  } : { files: ['hello.txt'], selfReview: 'read the greeting', checks: [{ command: 'node test.mjs', exitCode: 0 }], blockers: [] };
+  } : { files: [target], selfReview: 'read the greeting', checks: [{ command: 'node test.mjs', exitCode: 0 }], blockers: [] };
   let conversation_id = SESSION;
   if (seq > 1 && FAULT === 'changed') conversation_id = 'another';
   if (seq > 1 && FAULT === 'missing') conversation_id = undefined;

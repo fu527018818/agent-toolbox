@@ -1,6 +1,6 @@
 # Codex 与 Gemini 工作流设计与验证
 
-本文记录 LangGraph.js 工作流的内部设计和验证范围。[Skill](../skills/codex-gemini-workflow/SKILL.md) 定义模式、分工和进度播报，[桌面用法](../skills/codex-gemini-workflow/references/usage.md) 定义调用和验收操作，[共享协议](../shared/worker/protocol.md) 说明通用协作原则。本轮验证限于模拟模型、隔离安装和 Windows 进程测试，尚未进行真实模型联调。
+本文记录 LangGraph.js 工作流的内部设计和验证范围。[Skill](../skills/codex-gemini-workflow/SKILL.md) 定义模式、分工和进度播报，[桌面用法](../skills/codex-gemini-workflow/references/usage.md) 定义调用和验收操作，[共享协议](../shared/worker/protocol.md) 说明通用协作原则。
 
 ## 1. 从桌面端发起一次任务
 
@@ -30,9 +30,10 @@ flowchart TD
   H -->|验收或取消| E([END])
   B & P & X & I & R & V -->|冲突、失败、耗尽或取消| E
   E -->|清理本次运行进程| O
-  W -.->|stderr 结构化事件| Q["desktop · 事件队列和进度快照"]
-  Q -->|waitForEvent| U
-  O -->|finished| U
+  W -.->|stderr 结构化事件| Q["desktop · 本地进度快照"]
+  Q -->|首次启动确认| U
+  Q -.->|仅卡片读取 get_progress| CUI["Gemini 进度卡片"]
+  O -->|finished 保留原结果，summary 输出摘要| U
   L -.->|IPC cancel| W
 ```
 
@@ -68,6 +69,8 @@ flowchart TD
 Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真实 Git 根目录后，只在 SDK 子进程和它的工具环境中追加该根目录的 [Git 命令作用域配置](https://git-scm.com/docs/git-config) `safe.directory`。不使用通配符，不更改用户或仓库配置，不扩大写入权限。已有配置项留在环境中，仅新增的键值经 [Codex 的 shell 环境设置](https://developers.openai.com/codex/config-reference/) 传给工具。宿主若限制变量继承，应按实际错误排查。
 
 **工作流 → 内部 Worker**　[`gemini.mjs`](../skills/codex-gemini-workflow/scripts/gemini.mjs) 把桌面模式和操作分别存入 `workflowMode` 和 `taskAction`。Worker 的 `mode` 表示本次调用的操作，沿用会话时为 `"resume"`。单次委托走 stdin/stdout JSON，协作走本次进程树私有的 Node IPC。工作流检查授权范围，Worker 复核读写参数，工具执行时应用 Skill Gate。
+
+**跨项目写入**　写入任务可通过 [`additionalWorkspaces`](../skills/codex-gemini-workflow/references/usage.md#跨项目写入) 声明额外的独立 Git 仓库。每个仓库单独采集基线、排除项和保护路径。仅这些附加根目录会交给 AGY 的 `--add-dir` 和只读 SDK 的 `additionalDirectories`。工作流依次锁定所涉及的仓库，用同一写入标识关联本次派发。续接时核对所有仓库的写入标识和合并指纹。主仓库用相对路径，附加仓库用绝对路径，验收逐一匹配实际变更与审查证据。
 
 | 标识 | 使用范围 |
 | --- | --- |
@@ -122,9 +125,11 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 | `codex-sdk` | 只读规划与审查，真实工具类型和去重调用数、命令状态、耗时和空闲时长、审查结论、发现数量及可用 token 计数。 |
 | `gemini` | 本次操作与只读标记、轮次、活动统计、实际工具步骤数、用量及执行结果。检查摘要区分 Git 累计文件数和 Gemini 报告的检查数及失败数。 |
 
-进度事件只传固定标签、筛选过的统计和可识别的工作区源码文件名，不转发推理、工具正文、命令参数、源码或原始对话。桌面端按序去重，最多缓存 64 条重要事件，仅允许一个等待者。普通活动只更新快照。具体操作见[按事件等待](../skills/codex-gemini-workflow/references/usage.md#按事件等待)。
+进度事件可传固定操作和错误类别、计划状态、筛选过的短标题与统计、退出码、重试对应的步骤编号和可识别的工作区源码文件名。仅从 `update_steps` 的结构化标题提取最多 64 字符的单行文本，排除路径、常见命令和敏感标记。事件不转发推理、工具输出、命令参数、完整计划对象、源码或原始对话。桌面端按序去重，仅允许一个等待者。`waitForEvent()` 最多交付一次启动和一次终态，不按时钟、阶段、返工轮次或工具活动唤醒。首次启动才会在事件中附带卡片编号。完整结果由 `run.finished` 留在本地，桌面参照[按事件等待](../skills/codex-gemini-workflow/references/usage.md#按事件等待)的示例只输出任务摘要。
 
-`scripts/progress.mjs` 根据已接收的事件生成卡片摘要，按桌面线程与工作流编号的组合摘要隔离。在用户临时目录只保留最近 12 条活动和统计，24 小时未更新即过期，后续启动清理。合法续接沿用原编号，终态以进程退出后的桌面结果为准。可选的 `progress/server.mjs` 只读取指定编号的摘要，无法派发、续接或取消任务。展示失败不影响执行和签收。
+`scripts/progress.mjs` 根据已接收的事件生成卡片摘要，按桌面线程与工作流编号的组合摘要隔离。用户临时目录中的快照保留当前步骤与统计、最近 12 条活动、12 条脱敏工具记录和 8 条异常详情。24 小时未更新即过期，后续启动清理。合法续接沿用原编号，终态以进程退出后的桌面结果为准。调用统计、工具日志和单次工具异常仅供本地排查。
+
+`progress/server.mjs` 只读指定卡片，无法派发、续接或取消任务。`show_progress` 省略 `outputSchema` 和 `structuredContent`，返回简短确认，在 `_meta.progressId` 中传递编号。卡片也可从工具输入取得同一编号。桌面程序可能把缺省字段序列化为 `null`，卡片在 SDK 校验前清理空值。首次加载和后续刷新都只调用应用可见的 `get_progress`。卡片展示任务步骤、最近四条活动、文件数和检查结果，受阻时提示影响及后续处理。展示失败不影响执行和签收。
 
 脚本每 200 毫秒及各阶段间检查本回合的取消标记。持久会话另尝试只读查询 `thread_history_1.sqlite` 的 `interrupted` 状态，依赖本机表结构。取消或桌面 IPC 断开时向 SDK 传递 AbortSignal，Windows 私有 Job Object 回收本任务的进程树，包括审查期间空闲的 Worker 和 AGY。
 
@@ -153,6 +158,18 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 
 ## 6. 验证范围
 
+### 本地检索统计
+
+SDK 和 Gemini Worker 在原有工具事件中解析读取与搜索，在本地生成按任务隔离的 HMAC 指纹。私有 IPC 只传递统计所需的指纹和分类，公开事件通过字段白名单过滤。文件版本取自元数据，目录版本复用工作区检查。采集过程不读取旧报告。每次有效运行独立发布一份统计文件，显式查询时才按 `workflowId` 合并。统计与进度卡片、模型上下文、续接凭据和验收决策相互独立。查询及口径见[检索统计](../skills/codex-gemini-workflow/references/usage.md#检索统计)。
+
+### 卡片与模型上下文
+
+Windows 上用 Codex App 自带的 `0.178.0-alpha.5` 程序启动隔离的 app-server，以本地固定响应模拟模型，检查实际发出的请求。直接调用和代码模式均只收到首次确认及宿主附加信息。每种模式通过应用接口读取进度 101 次，新增模型请求与工具消息均为零。显式开启下一轮后，请求仍只包含一次工具结果，没有刷新记录或快照。对同一份真实任务快照，直接调用的工具输出按 JSON 序列化后的 UTF-8 大小从 1,568 字节降至 130 字节。具体字节数会随内容和宿主包装变化。
+
+卡片在内置浏览器中回放上述宿主数据，覆盖元数据传递、工具参数回退和空字段。自动测试还覆盖折叠、隐藏、手动与定时刷新，以及 12 小时模拟时间内 10,000 次活动的输出对比。上述验证未测量线上模型的计费 token，也未在已打开的聊天中替换运行中的 MCP 连接。
+
+### 工作流回归
+
 | 顺序 | 交付 | 通过条件 |
 | --- | --- | --- |
 | 1 | 建立 Skill 入口和两端调用，接入[安装器](../install.mjs)的 Codex 目标 | 在隔离目录验证链接、依赖恢复、卡片注册与资源读取。重复安装保留用户配置，其他目标不安装卡片。模拟调用能区分 App 线程和回合、图线程、SDK 线程和 Gemini 会话，旧的 Gemini 独立入口已移除。 |
@@ -178,6 +195,8 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 
 ```cmd
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs
+node --test skills/codex-gemini-workflow/progress/test.mjs
+node --test skills/codex-gemini-workflow/tests/retrieval_test.mjs
 node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs
 node --test skills/codex-gemini-workflow/tests/desktop_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs skills/claude-consult/tests/interrupt_test.mjs
 node --test tests/install_test.mjs tests/worker_install_test.mjs

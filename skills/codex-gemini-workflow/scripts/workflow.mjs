@@ -11,6 +11,7 @@ import { createGeminiTask } from './worker-client.mjs';
 import { buildGraph, recursionLimit } from './graph.mjs';
 import { inspectWorkspace } from './workspace.mjs';
 import { initial, resultOf, stop } from './state.mjs';
+import { createRetrieval } from './retrieval.mjs';
 
 async function prepareResume(runtime, resume, saver, config) {
   const { task, threadId, directory, last, poll } = runtime;
@@ -82,6 +83,7 @@ export async function runWorkflow(input, options = {}) {
       if (state.status !== 'completed') result.pause = ticket;
       if (result.mode === 'delegate' || state.roundsUsed < limit) result.continuation = ticket;
     }
+    runtime.retrieval?.save(result);
     runtime.emit(terminalType(result), state.stage, state.roundsUsed, {
       status: state.status, files: scanFailed ? null : result.changedFiles.length,
       unresolved: result.unresolved.length, elapsedMs: result.durationMs
@@ -115,6 +117,10 @@ export async function runWorkflow(input, options = {}) {
       if (!(entry instanceof Command)) return finish({ ...runtime.last, ...entry });
     }
     // A rejected or replayed ticket must never replace a live progress card.
+    if (!options.worker || options.retrievalDirectory) {
+      runtime.retrieval = createRetrieval({ task, workflowId, threadId, directory: options.retrievalDirectory,
+        expected: runtime.lastExpected });
+    }
     runtime.emit('workflow_started', 'workflow', resume?.roundsUsed ?? 0,
       { mode: task.mode, action: task.action, resuming: Boolean(resume) });
 
@@ -158,7 +164,7 @@ export async function runWorkflow(input, options = {}) {
       stop(isCapacityError(cause?.message) ? 'model_at_capacity' : 'failed', cause?.message ?? String(cause), runtime.last.feedback);
     return finish({ ...runtime.last, ...failure }, { rescan: true });
   } finally {
-    runtime.lease?.release();
+    for (const lease of runtime.leases ?? []) lease.release();
   }
 }
 

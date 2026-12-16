@@ -22,7 +22,7 @@ const task = { mode: "delegate", action: "review", cwd,
 // 简单定位可改用 { mode: "delegate", action: "analyze", cwd, goal: "找出 CLI 入口", effort: "low" }
 ```
 
-两种写入都要明确授权、非空 `allowedPaths` 和原始基线。全权委托按用户要求传 `decisions`、`excludedPaths`、`acceptance`、`checks`，缺省为空数组，不自行追加要求。
+两种写入都要明确授权、至少一处允许写入的路径和各项目的原始基线。全权委托按用户要求传 `decisions`、`excludedPaths`、`acceptance`、`checks`，缺省为空数组，不自行追加要求。
 
 ```js
 const task = { mode: "delegate", action: "execute", cwd, authorized: true,
@@ -44,33 +44,45 @@ const task = {
 
 路径相对 `cwd`，使用正斜杠，不带尾斜杠或通配符。`.` 表示整个目录，排除项优先。初始已改文件整文件受保护。冲突和脏子模块会阻止运行。指纹覆盖 Git 可见的未跟踪文件，不含忽略文件及仓库外路径。异常时保留现场，不自动回滚。
 
+### 跨项目写入
+
+聊天打开在 A 时也可以直接修改用户指定的 B。只需 B 的文件时，以 B 为任务的 `cwd` 并在 B 采集基线。如果 A 和 B 在同一个 Git 仓库，使用仓库根目录作为 `cwd`，用相对路径分别授权。两个独立仓库需要一起处理时，用 `workflow.workspace(绝对目录, 允许路径, 排除路径)` 采集真实目录和基线。以下示例允许读取 A，仅授权修改 B 的调色板。
+
+```js
+const task = {
+  mode: "delegate", action: "execute", authorized: true,
+  goal: "读取 A 的主题色，同步到 B 的调色板",
+  ...workflow.workspace("D:/code/A", []),
+  additionalWorkspaces: [workflow.workspace("D:/code/B", ["src/palette.ts"])]
+}
+```
+
+协作开发也支持相同的 `additionalWorkspaces`，同时传入决策、验收条件和检查命令。要同时修改 A 和 B，将 A 的空数组替换为获准修改的相对路径。每个附加项目都用独立的 Git 根目录，目录不可重叠，各自的允许和排除路径只作用于本项目。无需手动传入 `addDir`。只读分析和点评不接受附加写入范围。
+
+工作流把附加仓库交给 AGY 的 `--add-dir` 和只读 SDK。沙箱以工作区为边界，文件级范围由规划检查、执行指令和写后 Git 核对共同约束。越界修改会阻止交付，保留现场。主项目的 `changedFiles` 用相对路径，附加项目用带正斜杠的绝对路径。续接、返工和签收均沿用首次任务的完整授权与基线。
+
 ## 按事件等待
 
-只启动一次。建议工具参数 `timeout_ms: 300000`，长于内部默认等待的 240000 毫秒。
+只启动一次。首次启动等到本地快照可用，再把简短的启动事件交给桌面端。若启动失败，直接按终态处理。
 
 ```js
 const run = workflow.launch(nodeRepl.requestMeta, task)
-const firstEvent = await run.waitForEvent()
-nodeRepl.write({ cardId: run.cardId, firstEvent })
+const first = await run.waitForEvent()
+if (first?.type === "workflow_started") nodeRepl.write(first)
 ```
 
-先处理首个事件。若有 `cardId`，发现并调用一次 `mcp__gemini_progress__show_progress`，仅传 `{ "id": "<cardId>" }`。只使用本次启动返回的编号。卡片通过只读工具自行刷新，桌面不调用 `get_progress`。自动返工、显式续接和签收均复用原卡片。同一任务无需再次创建。缺少工具或编号时直接按事件等待，可传第三参数 `{ card: false }` 关闭进度文件。
+只有 `first.cardId` 存在且工具可用时，调用一次 `mcp__gemini_progress__show_progress`，仅传 `{ "id": "<cardId>" }`。代码模式下只输出工具返回的 `content[0].text`。不要打印整个返回对象或元数据。自动返工、显式续接、取消和签收复用原卡片。缺少编号、工具不可用或卡片加载失败时，继续等同一个任务。可用第三参数 `{ card: false }` 关闭进度文件。
 
-后续只在同一 REPL 执行下一行，一次只能有一个等待者。
+随后在同一 REPL 一次长等待到结束或暂停。保留本地 `result` 供续接、复核和签收，仅把摘要写入模型上下文。
 
 ```js
-nodeRepl.write(await run.waitForEvent())
+const { result } = await run.finished
+nodeRepl.write(workflow.summary(result))
 ```
 
-- 按 [Skill 的进度播报规则](../SKILL.md#进度播报)处理阶段开始、检查、返工和终态。心跳和工具活动更新进度快照，不唤醒等待。脚本无法保证唤醒已结束的 App 对话。
-- `wait_timeout` 或宿主等待超时不代表模型失败。沿用原 `run` 续等。REPL 重置或句柄丢失时先核实进程和工作区，禁止重发。
-- `checks_completed` 的 `data.files` 是实际累计变更数，`data.checks` 和 `data.failed` 来自 Gemini。仅 `stage_started` 的 `data.action === "resume"` 表示已开始续接。`rework_required` 的 `data.remaining === 0` 表示不再执行。
-- 进程退出并读完输出后交付一次终态，再等返回 `null`。读取 `run.finished` 获取最终结果。若 Promise 被拒绝，检查进程和部分写入。
-
-```js
-const { code, result } = await run.finished
-nodeRepl.write({ code, result })
-```
+- `run.waitForEvent()` 仅交付启动和进程退出后的终态各一次。续接的启动事件不含 `cardId`。心跳、工具活动、检查和自动返工只更新本地状态。默认无定时唤醒，显式指定 `timeoutMs` 才会返回 `wait_timeout`。等待 `run.finished` 时无需消费终态事件。
+- 为长任务设置足够的宿主等待时限，例如 `timeout_ms: 3600000`。工具让出执行时长等待原调用，保留同一 `run`。不要定时打印空消息或查询进度。宿主超时、REPL 重置或句柄丢失时先核实进程和工作区，禁止重发。若 Promise 被拒绝，检查进程和部分写入。
+- `run.progress()` 只返回当前状态、阶段和轮次，仅在需要确认状态时使用。摘要保留阻塞、问题、变更、检查和待验收证据。`canContinue` 表示本地保留了续接凭据。遇到 `moreDetails` 或需排查的异常，按需读取相关 `result.unresolved`、`result.worker` 字段，避免整份输出。
 
 以 `result.status` 为准。仅 `completed`、`ready_for_acceptance`、`accepted` 返回退出码 0。签收事件的 `type` 也是 `completed`。事件 `decision_required` 对应状态 `blocked` 和同名 `reason`。
 
@@ -80,7 +92,13 @@ Windows 上[安装或更新](../../../README.md#gemini-委托与协作)时，`no
 
 安装输出中，`configured` 表示本次新增注册。重复运行不会重复写入。若 `skipped` 中出现 `disabled` 或 `name_conflict`，表示同名服务已禁用或指向其他入口，安装器保留原配置。可在 Codex 设置中核对该服务。希望长期关闭卡片时，禁用 `gemini_progress` 即可。删除注册后，下次安装会重新添加。
 
-卡片展开后每两秒读取一次，待验收时每五秒读取一次，收起或隐藏时暂停，结束后停止。显式续接后可重新展开原卡片或点刷新。卡片里的“测试结束”只表示工具结束，报告检查数由 Gemini 提供，文件数来自工作流的 Git 检查。工具不可用时按重要阶段文字简报。
+`show_progress` 只返回简短确认，卡片从 `_meta.progressId` 或原始工具参数取得编号。首次加载和后续刷新均由卡片调用仅应用可见的 `get_progress`。桌面端不转发快照，不向模型发送刷新通知。
+
+卡片默认展开。顶部按任务模式列出已完成、当前和待办步骤。执行期间优先使用 `update_steps` 中经过筛选的简短标题。标题含路径、敏感字段或过长时，使用可识别的操作类别或进度计数。缺少计划或状态时，按实际工作流阶段展示。需要用户决定时，卡片会提示回到对话确认。等待 Codex 独立验收时无需用户操作。
+
+最近活动最多显示四条，优先展示具体改动、计划进展和已知结果。单次工具失败、无匹配的搜索和无法识别用途的命令不会占用活动列表。检查数由 Gemini 报告，文件数来自工作流的 Git 检查。“已运行测试”只说明执行过测试，是否通过以检查结果为准。若任务暂停或停止，卡片会显示已知原因，并区分等待 Codex 复核和需要用户决定的情况。
+
+工具调用次数、脱敏记录和异常详情留在本地供排查使用。快照不保存完整命令、搜索词、原始输出或对话。卡片展开时每两秒读取一次，待验收时每五秒读取一次，收起或隐藏时暂停，结束后停止。显式续接后可重新展开原卡片或点刷新。
 
 ## 协作中的进程复用
 
@@ -97,6 +115,32 @@ Windows PowerShell 宿主按[共享中断配置](../../../README.md#windows-停�
 ## 续接和验收
 
 保存原任务、基线、累计决策、每次结果和验收证据。每次只用最新凭据，在同一 App 线程传当前回合元数据。以下示例互相独立，每个检查点只消费一次。
+
+### 检索统计
+
+仅在用户主动查询时，从技能目录运行以下命令之一。省略筛选条件时查询最近 10 个任务。加 `--json` 可查看各轮次、工作区和检索类别的明细，输出不含指纹。
+
+```cmd
+node scripts\retrieval-report.mjs --last 10
+node scripts\retrieval-report.mjs --days 7
+node scripts\retrieval-report.mjs --workflow-id 00000000-0000-4000-8000-000000000000 --json
+```
+
+第三条命令使用实际的 `result.workflowId`。最近任务和天数按最近一次运行结束时间筛选。同一任务的续接、返工和签收会合并，保留窗口内的早期记录也会参与比较。
+
+| 指标 | 口径 |
+| --- | --- |
+| 首轮重合率 | Gemini 第一轮可比检索中，命中同一任务 SDK 规划指纹的调用数除以可比调用数。跨任务按调用数汇总。缺少规划记录或分母为零时显示无可比数据。 |
+| 可比覆盖率 | 成功且可比的调用数除以识别到的检索调用数。分母包含失败、未完成和版本或参数未确认的检索。完全无法识别用途的命令不在分母中，可对照各轮工具总数。 |
+| 自身重复 | Gemini 在本任务中再次执行同一版本、同一范围的检索。第一轮和返工分别列出，可与规划重合同时发生。 |
+| 版本变化后重读 | 同一文件和读取范围再次出现，文件版本标记与上次不同。版本标记来自文件元数据，文件时间变化也可能触发。 |
+| 独立审查 | SDK 审查阶段的检索单独统计，不混入首轮指标。 |
+
+默认仅采集协作开发。启动时可传第三参数 `{ retrieval: false }` 关闭本次采集，或给工作流进程设置环境变量 `GEMINI_RETRIEVAL_STATS=0`。如需整个任务关闭，续接时沿用该配置。关闭后不补采以前的记录。文件位于当前用户系统临时目录的 `gemini-retrieval-*` 子目录，超过 30 天不参与查询，在后续写入时清理。统计不可用不阻止执行。
+
+支持常见单文件读取、明确的行范围、简单的 `rg`、`grep` 和原生检索。未确认退出码的命令、复合命令和不支持的参数不判为重复。目录搜索只采用前后既有 Git 检查一致且未观察到写入风险的区间。不同工具的默认参数不确定时不合并。统计不会额外查询 Git、读取文件内容或调用模型。
+
+先积累 10～20 个实际协作样本，结合覆盖率和独立审查需求再评估信息交接。重合可能来自必要复核，不能用次数推算可节省的 Token。
 
 ### 运行统计
 
@@ -118,7 +162,8 @@ Windows PowerShell 宿主按[共享中断配置](../../../README.md#windows-停�
 const followup = workflow.launch(nodeRepl.requestMeta, {
   ...task, action: "resume", resume: { ...result.continuation, message: userReply }
 })
-nodeRepl.write(await followup.waitForEvent())
+const { result: reply } = await followup.finished
+nodeRepl.write(workflow.summary(reply))
 ```
 
 `userReply` 用用户原话。顶层 `action: "resume"` 继承原操作和模式。撤销时将 `message` 换成 `action: "cancel"`。委托不接受协作决策或验收指令。
@@ -174,7 +219,7 @@ const nextTask = { ...task, decisions: [...task.decisions, ...decisions] }
 const closed = workflow.launch(nodeRepl.requestMeta, {
   ...task, resume: { ...result.pause, action: "accept", diff, checks }
 })
-nodeRepl.write(await closed.finished)
+nodeRepl.write(workflow.summary((await closed.finished).result))
 ```
 
 撤销时改传 `resume: { ...result.pause, action: "cancel" }`，消费检查点并保留修改。已有取消标记时换回合也不能恢复写入。取消会重扫 Git，`changedFiles` 可能含暂停后他人的修改。若 `unresolved` 提示扫描失败，不能依据空列表判断无变更。
