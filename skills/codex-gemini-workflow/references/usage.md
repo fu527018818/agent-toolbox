@@ -4,12 +4,12 @@
 
 ## 从 Node REPL 启动
 
-在持久 Node REPL 中从真实路径导入 `desktop.mjs`。每次启动传当前 `nodeRepl.requestMeta`，由入口读取 App 的 `thread_id` 和 `turn_id`。
+在持久 Node REPL 中从真实路径导入 `desktop.mjs`。下例使用默认技能目录。若设置了 `CODEX_HOME`，将 `home` 的输入换成当前技能清单中 `codex-gemini-workflow/SKILL.md` 所在目录。每次启动传当前 `nodeRepl.requestMeta`，由入口读取 App 的 `thread_id` 和 `turn_id`。
 
 ```js
 const fs = await import("node:fs")
 const { pathToFileURL } = await import("node:url")
-const home = fs.realpathSync("D:/codex/home/skills/codex-gemini-workflow")
+const home = fs.realpathSync(nodeRepl.homeDir + "/.codex/skills/codex-gemini-workflow")
 const workflow = await import(pathToFileURL(home + "/scripts/desktop.mjs").href)
 const cwd = "D:/code/example"
 ```
@@ -74,16 +74,13 @@ nodeRepl.write({ code, result })
 
 以 `result.status` 为准。仅 `completed`、`ready_for_acceptance`、`accepted` 返回退出码 0。签收事件的 `type` 也是 `completed`。事件 `decision_required` 对应状态 `blocked` 和同名 `reason`。
 
-## 可选进度卡片
+## 进度卡片
 
-在 Windows CMD 中从仓库根目录安装一次。服务使用本机 stdio，无需端口。注册会写入当前用户的 Codex 配置，先确认没有其他同名服务。
+Windows 上[安装或更新](../../../README.md#gemini-委托与协作)时，`node install.mjs codex` 自动安装卡片依赖并注册本机 stdio 服务，无需另装全局 Codex CLI 或开放端口。新注册指向当前用户的技能链接。移动仓库后重新运行同一命令即可更新链接。
 
-```bat
-npm ci --prefix skills\codex-gemini-workflow\progress --ignore-scripts --include=optional --no-audit --no-fund
-codex mcp add gemini_progress -- node "%CD%\skills\codex-gemini-workflow\progress\server.mjs"
-```
+安装输出中，`configured` 表示本次新增注册。重复运行不会重复写入。若 `skipped` 中出现 `disabled` 或 `name_conflict`，表示同名服务已禁用或指向其他入口，安装器保留原配置。可在 Codex 设置中核对该服务。希望长期关闭卡片时，禁用 `gemini_progress` 即可。删除注册后，下次安装会重新添加。
 
-用 `codex mcp get gemini_progress` 核对配置。移除本服务用 `codex mcp remove gemini_progress`。卡片展开后每两秒读取一次，待验收时每五秒读取一次，收起或隐藏时暂停，结束后停止。显式续接后可重新展开原卡片或点刷新。卡片里的“测试结束”只表示工具结束，报告检查数由 Gemini 提供，文件数来自工作流的 Git 检查。
+卡片展开后每两秒读取一次，待验收时每五秒读取一次，收起或隐藏时暂停，结束后停止。显式续接后可重新展开原卡片或点刷新。卡片里的“测试结束”只表示工具结束，报告检查数由 Gemini 提供，文件数来自工作流的 Git 检查。工具不可用时按重要阶段文字简报。
 
 ## 协作中的进程复用
 

@@ -20,6 +20,9 @@ test('link selected skills, preserve local data, and repeat without replacing li
   const environment = { ...process.env, HOME: fixture, USERPROFILE: fixture, CODEX_HOME: codexHome };
   try {
     await fs.mkdir(legacy, { recursive: true });
+    const codexConfig = path.join(codexHome, 'config.toml');
+    const personal = '# keep this comment\n[mcp_servers.personal]\ncommand = "personal-tool"\nenabled = false\n';
+    await fs.writeFile(codexConfig, personal);
     await fs.writeFile(path.join(legacy, 'connection.json'), JSON.stringify(config));
     await fs.mkdir(path.join(codexSkills, '.system'), { recursive: true });
     const former = path.join(codexSkills, 'gemini-worker');
@@ -41,7 +44,14 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.deepEqual(first.linked.filter(x => x.skill === 'codex-gemini-workflow').map(x => x.agent), ['codex']);
     assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 5);
     assert.equal(first.linked.filter(x => x.agent === 'claude').length, 5);
-    assert.equal(first.configured.length, process.platform === 'win32' ? 2 : 1);
+    assert.equal(first.configured.length, process.platform === 'win32' ? 3 : 1);
+    const configText = await fs.readFile(codexConfig, 'utf8');
+    assert.ok(configText.includes(personal));
+    if (process.platform === 'win32') {
+      assert.deepEqual(first.configured.find(item => item.agent === 'codex'),
+        { agent: 'codex', server: 'gemini_progress', file: codexConfig });
+      assert.equal(configText.match(/\[mcp_servers\.gemini_progress\]/g)?.length, 1);
+    } else assert.equal(configText, personal);
     assert.equal(first.configured[0].agent, 'antigravity');
     assert.equal(first.configured[0].skills.length, 6);
     for (const item of first.linked) {
@@ -114,6 +124,8 @@ test('link selected skills, preserve local data, and repeat without replacing li
     const repeated = invoke();
     assert.deepEqual(repeated.linked, []);
     assert.equal(repeated.configured, undefined);
+    assert.equal(repeated.skipped, undefined);
+    assert.equal(await fs.readFile(codexConfig, 'utf8'), configText);
     assert.deepEqual(JSON.parse(await fs.readFile(hooksFile, 'utf8')), hooks);
     assert.equal(repeated.backups, undefined);
     assert.equal(repeated.retired, undefined);
@@ -131,6 +143,22 @@ test('link selected skills, preserve local data, and repeat without replacing li
     assert.equal(invoke().retired, undefined);
     assert.equal(await fs.readFile(path.join(former, 'personal'), 'utf8'), 'unrelated');
     assert.deepEqual(JSON.parse(await fs.readFile(first.connectionFile, 'utf8')), config);
+    if (process.platform === 'win32') {
+      const server = 'gemini_progress';
+      const direct = path.join(repository, 'skills/codex-gemini-workflow/progress/server.mjs').replaceAll('\\', '/');
+      const manual = personal + '\n[mcp_servers."gemini_progress"]\ncommand = "node"\nargs = [' + JSON.stringify(direct) + ']\n';
+      for (const [text, reason] of [
+        [manual, undefined],
+        [manual + 'enabled = false\n', 'disabled'],
+        [personal + '\n[mcp_servers.gemini_progress]\ncommand = "my-private-server"\n', 'name_conflict']
+      ]) {
+        await fs.writeFile(codexConfig, text);
+        const result = invoke();
+        assert.equal(result.configured, undefined);
+        assert.deepEqual(result.skipped, reason ? [{ agent: 'codex', server, reason }] : undefined);
+        assert.equal(await fs.readFile(codexConfig, 'utf8'), text);
+      }
+    }
   } finally {
     if (path.dirname(fixture) !== path.resolve(os.tmpdir())) throw new Error('Unexpected fixture cleanup path.');
     await fs.rm(fixture, { recursive: true, force: true });

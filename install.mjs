@@ -56,13 +56,10 @@ async function installWorkerDependencies() {
   await provision(root, installed, `Koffi ${version} (${native})`);
 }
 
-async function installWorkflowDependencies() {
-  const root = path.join(sources, 'codex-gemini-workflow');
+async function installLockedDependencies(root, native, files, probe) {
   const modules = path.join(root, 'node_modules');
   const { dependencies } = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
   const { packages } = JSON.parse(await fs.readFile(path.join(root, 'package-lock.json'), 'utf8'));
-  const native = '@openai/codex-win32-' + process.arch;
-  const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
   async function installed() {
     try {
       for (const [dir, pinned] of Object.entries(packages)) {
@@ -72,19 +69,14 @@ async function installWorkflowDependencies() {
         if (manifest.name !== (pinned.name ?? name) || manifest.version !== pinned.version ||
             (dependencies[name] && manifest.version !== dependencies[name])) return false;
       }
-      for (const file of ['@openai/codex-sdk/dist/index.js', `${native}/vendor/${triple}/bin/codex.exe`,
-        `${native}/vendor/${triple}/codex-package.json`]) {
+      for (const file of files) {
         const stat = await info(path.join(modules, file));
         if (!stat?.isFile() || !stat.size) return false;
       }
       // Resolve the runtime import graph in the Skill, without starting either provider.
       try {
-        execFileSync(process.execPath, ['--input-type=module', '--eval', [
-          "import { Codex } from '@openai/codex-sdk';",
-          "import { StateGraph, StateSchema, UntrackedValue, MemorySaver, interrupt, Command } from '@langchain/langgraph';",
-          "import { z } from 'zod';",
-          "new StateGraph(new StateSchema({ text: z.string() }));"
-        ].join('\n')], { cwd: root, windowsHide: true, stdio: 'pipe' });
+        execFileSync(process.execPath, ['--input-type=module', '--eval', probe.join('\n')],
+          { cwd: root, windowsHide: true, stdio: 'pipe' });
         return true;
       } catch { return false; }
     } catch (error) {
@@ -92,7 +84,31 @@ async function installWorkflowDependencies() {
       throw error;
     }
   }
-  await provision(root, installed, `LangGraph ${dependencies['@langchain/langgraph']} and Codex SDK (${native})`);
+  await provision(root, installed, native);
+}
+
+async function installWorkflowDependencies() {
+  const root = path.join(sources, 'codex-gemini-workflow');
+  const native = '@openai/codex-win32-' + process.arch;
+  const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
+  const vendor = `${native}/vendor/${triple}`;
+  const cli = `${vendor}/bin/codex.exe`;
+  await installLockedDependencies(root, native, ['@openai/codex-sdk/dist/index.js', cli, `${vendor}/codex-package.json`], [
+    "import { Codex } from '@openai/codex-sdk';",
+    "import { StateGraph, StateSchema, UntrackedValue, MemorySaver, interrupt, Command } from '@langchain/langgraph';",
+    "import { z } from 'zod';",
+    "new StateGraph(new StateSchema({ text: z.string() }));"
+  ]);
+  const esbuild = '@esbuild/win32-' + process.arch;
+  await installLockedDependencies(path.join(root, 'progress'), esbuild, [`${esbuild}/esbuild.exe`], [
+    "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';",
+    "import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';",
+    "import { registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';",
+    "import { z } from 'zod';",
+    "import { build } from 'esbuild';",
+    "await build({ entryPoints: ['widget.mjs'], bundle: true, write: false });"
+  ]);
+  return path.join(root, 'node_modules', cli);
 }
 
 async function provision(root, installed, label) {
@@ -111,9 +127,10 @@ async function provision(root, installed, label) {
   throw new Error(`Cannot find npm. Run npm ci --ignore-scripts --include=optional in ${root} and retry.`);
 }
 
+let codexCli;
 if (process.platform === 'win32' && selected.some(name => name === 'codex' || name === 'antigravity')) {
   await installWorkerDependencies();
-  if (selected.includes('codex')) await installWorkflowDependencies();
+  if (selected.includes('codex')) codexCli = await installWorkflowDependencies();
 }
 
 // Keep machine configuration outside linked source directories.
@@ -127,7 +144,31 @@ if (selected.includes('codex') && !await info(defaultConnectionFile) && await in
 const installed = [];
 const retired = [];
 const configured = [];
+const skipped = [];
 const backups = {};
+
+async function registerProgress(cli) {
+  const name = 'gemini_progress';
+  const home = path.resolve(codexHome);
+  // Register the stable skill link, so moving the checkout only changes the junction.
+  const entry = path.join(home, 'skills', 'codex-gemini-workflow', 'progress', 'server.mjs');
+  const source = await fs.realpath(entry);
+  const mcp = (...args) => execFileSync(cli, ['mcp', ...args], {
+    cwd: home, env: { ...process.env, CODEX_HOME: home }, windowsHide: true, encoding: 'utf8', stdio: 'pipe'
+  });
+  const existing = JSON.parse(mcp('list', '--json')).find(server => server.name === name);
+  if (existing) {
+    const { command, args } = existing.transport;
+    const matches = command && /^node(?:\.exe)?$/i.test(path.basename(command)) && args?.length === 1 &&
+      path.isAbsolute(args[0]) && [entry, source].some(file => path.relative(file, args[0]) === '');
+    if (!existing.enabled || !matches) {
+      skipped.push({ agent: 'codex', server: name, reason: existing.enabled ? 'name_conflict' : 'disabled' });
+    }
+    return;
+  }
+  mcp('add', name, '--', process.execPath, entry);
+  configured.push({ agent: 'codex', server: name, file: path.join(home, 'config.toml') });
+}
 
 async function installAntigravityStop(directory, sourceRoot) {
   const file = path.join(directory, 'hooks.json');
@@ -212,10 +253,12 @@ for (const agent of selected) {
     }
   }
 }
+if (codexCli) await registerProgress(codexCli);
 console.log(JSON.stringify({
   linked: installed,
   ...(retired.length ? { retired } : {}),
   ...(configured.length ? { configured } : {}),
+  ...(skipped.length ? { skipped } : {}),
   connectionFile: defaultConnectionFile,
   ...(Object.keys(backups).length ? { backups } : {})
 }, null, 2));

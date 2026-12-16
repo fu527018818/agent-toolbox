@@ -33,10 +33,34 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
       await assert.rejects(fs.stat(modules), { code: 'ENOENT' });
       const workflow = path.join(repo, 'skills/codex-gemini-workflow');
       const sdk = path.join(workflow, 'node_modules/@openai/codex-sdk/dist/index.js');
+      const progress = path.join(workflow, 'progress');
+      const cardModules = path.join(progress, 'node_modules');
+      const codexConfig = path.join(env.CODEX_HOME, 'config.toml');
       install('antigravity');
       await assert.rejects(fs.stat(sdk), { code: 'ENOENT' });
-      install('codex');
+      await assert.rejects(fs.stat(cardModules), { code: 'ENOENT' });
+      await assert.rejects(fs.stat(codexConfig), { code: 'ENOENT' });
+      const initial = install('codex');
+      assert.deepEqual(initial.configured, [{ agent: 'codex', server: 'gemini_progress', file: codexConfig }]);
       const linked = path.join(env.CODEX_HOME, 'skills/codex-gemini-workflow');
+      const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
+      const codex = path.join(workflow, 'node_modules/@openai/codex-win32-' + process.arch, 'vendor', triple, 'bin/codex.exe');
+      const registered = JSON.parse(execFileSync(codex, ['mcp', 'get', 'gemini_progress', '--json'], opts));
+      assert.equal(registered.enabled, true);
+      assert.equal(registered.transport.command, process.execPath);
+      assert.deepEqual(registered.transport.args, [path.join(linked, 'progress/server.mjs')]);
+      const readCard = () => execFileSync(process.execPath, ['--input-type=module', '--eval', [
+        "import { Client } from '@modelcontextprotocol/sdk/client/index.js';",
+        "import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';",
+        "const client = new Client({ name: 'install-test', version: '1' });",
+        "await client.connect(new StdioClientTransport(" + JSON.stringify(registered.transport) + "));",
+        "try {",
+        "  const tool = (await client.listTools()).tools.find(t => t.name === 'show_progress');",
+        "  const { contents } = await client.readResource({ uri: tool._meta.ui.resourceUri });",
+        "  console.log(contents[0].mimeType);",
+        "} finally { await client.close(); }"
+      ].join('\n')], { ...opts, cwd: progress }).trim();
+      assert.equal(readCard(), 'text/html;profile=mcp-app');
       const probe = path.join(tmp, 'resolve.mjs');
       await fs.writeFile(probe, [
         "import {pathToFileURL} from 'node:url';",
@@ -50,8 +74,21 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
       const resolve = () => JSON.parse(execFileSync(process.execPath, [probe, linked], opts));
       assert.deepEqual(resolve(), ['function', await fs.realpath(path.join(workflow, 'worker/run-gemini.mjs'))]);
       const keepSdk = path.join(workflow, 'node_modules/keep');
+      const keepCard = path.join(cardModules, 'keep');
+      const configText = await fs.readFile(codexConfig, 'utf8');
       await fs.writeFile(keepSdk, 'unchanged');
-      install('codex');
+      await fs.writeFile(keepCard, 'unchanged');
+      assert.equal(install('codex').configured, undefined);
+      assert.equal(await fs.readFile(keepCard, 'utf8'), 'unchanged');
+      for (const file of ['@esbuild/win32-' + process.arch + '/esbuild.exe', '@modelcontextprotocol/sdk/package.json']) {
+        await t.test('repairs progress dependency ' + file, async () => {
+          const target = path.join(cardModules, file);
+          await fs.writeFile(target, file.endsWith('.json') ? '{"version":"0.0.0"}' : '');
+          assert.equal(install('codex').configured, undefined);
+          assert.equal(readCard(), 'text/html;profile=mcp-app');
+          assert.equal(await fs.readFile(codexConfig, 'utf8'), configText);
+        });
+      }
       assert.equal(await fs.readFile(keepSdk, 'utf8'), 'unchanged');
       await fs.unlink(sdk);
       install('codex');

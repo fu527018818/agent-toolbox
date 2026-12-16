@@ -21,7 +21,7 @@ skills/                         九个技能的入口、说明和界面元数据
     scripts/desktop.mjs         统一启动、事件等待、取消和最终结果
     scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
     scripts/events.mjs          三类事件、统计字段及唤醒规则
-    progress/                   可选的本地 MCP 进度卡片，依赖独立安装
+    progress/                   本地 MCP 进度卡片，随 Windows Codex 目标安装
     scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
     scripts/nodes.mjs           规划、执行、审查及验收准备
     scripts/workspace.mjs       Git 指纹、实际差异与授权范围检查
@@ -86,11 +86,9 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 已有目录链接的用户拉取更新后也需安装一次依赖。重新运行安装器时，若已安装的 Koffi 包清单缺失、无法解析或版本不符，或运行所需文件缺失、为空，安装器会按锁文件重装。若只需强制重装依赖，可运行 `npm ci --prefix shared/worker --ignore-scripts --include=optional`。Worker 启动时不会自动下载依赖。全局环境和业务项目均无需安装 Koffi。
 
-Gemini 在 Codex App 中可选用[本地进度卡片](skills/codex-gemini-workflow/references/usage.md#可选进度卡片)。安装后每个任务显示一张可展开的卡片。未安装时保留原有事件等待和文字汇报。
-
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 八个技能（不含 `codex-worker`），本机入口为 `D:\codex\home\skills` |
+| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 八个技能（不含 `codex-worker`） |
 | Cursor | `~/.cursor/skills/` | 表中的五个开发技能 |
 | 本地 Claude | `~/.claude/skills/` | 五个开发技能；显式运行 `node install.mjs claude` 安装 |
 | Antigravity | `~/.gemini/config/skills.json` | 五个开发技能 + `codex-worker`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
@@ -103,7 +101,9 @@ Gemini 在 Codex App 中可选用[本地进度卡片](skills/codex-gemini-workfl
 
 ### Gemini 委托与协作
 
-在 Windows 和 Node.js 22+ 环境下，从仓库根目录运行 `node install.mjs codex`。安装器在技能目录按锁文件安装并校验 LangGraph.js、Zod、Codex SDK 和平台 CLI。运行任务时使用已登录的 AGY，无需修改业务工程或配置 LangSmith。曾安装独立 Gemini Worker 或验收 Hook 时请看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
+Windows 上需要 Node.js 22+ 和 npm。首次安装或拉取更新后，在仓库根目录运行 `node install.mjs codex`。安装器按锁文件校验并补齐工作流和[进度卡片](skills/codex-gemini-workflow/references/usage.md#进度卡片)的依赖，用随附的 Codex CLI 在当前用户的 `config.toml` 注册 `gemini_progress`。重复运行保留已有配置，包括已禁用或同名的自定义服务。
+
+运行任务时使用已登录的 AGY，无需修改业务工程或配置 LangSmith。曾安装独立 Gemini Worker 或验收 Hook 时请看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
 
 在 Codex App 中使用 `@gemini`。点评和分析默认只读。明确要求全权委托时，Gemini 在授权内独立完成任务。一般实现和修复走协作流程，由 Codex SDK 规划和审查、Gemini 实现、桌面端验收。
 
@@ -156,8 +156,11 @@ node server/deploy.mjs
 # 隔离的链接安装、配置迁移和重复安装测试
 node --test tests/install_test.mjs
 
-# Windows 上在临时副本中验证首次安装、依赖恢复和目录链接，会调用 npm
+# Windows 上在临时副本中验证首次安装、依赖恢复、目录链接和 MCP 注册，会调用 npm
 node --test tests/worker_install_test.mjs
+
+# 用本地 stdio 核对卡片内容、任务隔离和脱敏
+node --test skills/codex-gemini-workflow/progress/test.mjs
 
 # 协作流程与桌面验收，Windows 进程测试需先安装锁定依赖，不调用真实模型
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs skills/codex-gemini-workflow/tests/desktop_test.mjs
