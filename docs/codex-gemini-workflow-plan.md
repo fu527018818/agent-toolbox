@@ -46,7 +46,9 @@ App 在调用之间掌握决策权。任务简单或已有明确方案时，直�
 
 [gemini.mjs](../skills/codex-gemini-workflow/scripts/gemini.mjs) 与 [Gemini 适配器](../skills/codex-gemini-workflow/worker/gemini-adapter.mjs) 共同构建最终提示词，使用同一输出格式 `{status, message, questions, checks}`。无门禁时不要求测试，也不要求填自审证明。独立的 Codex Worker 保留原有规则。
 
-[nodes.mjs](../skills/codex-gemini-workflow/scripts/nodes.mjs) 使用 Git 核对实际累计改动。实现请求中每个 `checks` 命令都须按原文报告，最后一次退出码须为零。报告保留所有尝试。门禁不完整返回 `failed/checks_not_passed`。程序不会复跑命令。门禁依据 Gemini 报告，不能当作独立验证。
+[nodes.mjs](../skills/codex-gemini-workflow/scripts/nodes.mjs) 使用 Git 核对实际累计改动。实现请求中每个 `checks` 命令都须按原文报告，最后一次退出码须为零。Worker 在代理脱敏前按原命令匹配门禁，工作流按序号核对报告与工具事件。同一命令重试时，按工具步骤顺序取最后一次结果。漏报、失败或与已观察结果冲突时，门禁未通过。工具未提供可匹配的证据时，沿用 Gemini 报告。程序不会复跑命令。
+
+终态保留每次尝试。Git 核对失败或报告不合规时，仍从已收到的结果中提取格式有效的检查记录，仅用于汇报。错误摘要只引用门禁序号，避免回显原命令中的代理凭据。
 
 | 结果 | 含义 |
 | --- | --- |

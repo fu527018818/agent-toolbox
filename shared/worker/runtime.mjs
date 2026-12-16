@@ -51,7 +51,7 @@ function execute(adapter, invocation, env, spawnFn, progress) {
     cwd: invocation.cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
   });
   return new Promise(resolve => {
-    const transcript = createTranscript(adapter.consume);
+    const transcript = createTranscript(adapter.consume, redact);
     let stderr = '';
     let aborted = false;
     let error;
@@ -69,7 +69,8 @@ function execute(adapter, invocation, env, spawnFn, progress) {
     const hits = [0, 0];
     const tails = ['', ''];
     function checkLine(line, channel, closing = false) {
-      line = redact(line);
+      // A provider with a finalizer matches structured evidence before masking.
+      if (channel === 1 || !adapter.finalize) line = redact(line);
       if (channel === 1 && stderr.length < 4000) stderr = (stderr + line + '\n').slice(0, 4000);
       const message = channel === 0 ? transcript.push(line) : line;
       if (aborted || !adapter.isModelAtCapacityText(message)) return;
@@ -98,10 +99,11 @@ function execute(adapter, invocation, env, spawnFn, progress) {
         parsed.events = transcript.events;
         parsed.idleMs = Date.now() - lastActivity;
       }
-      resolve(summarize(invocation, parsed, {
+      const result = summarize(invocation, parsed, {
         exitCode, durationMs: Date.now() - started, stderr, error: error && { message: redact(error.message) },
         hits: Math.max(...hits), aborted
-      }));
+      });
+      resolve(adapter.finalize ? adapter.finalize(result, invocation, redact) : result);
     });
     child.stdin.end(invocation.stdinPayload ?? invocation.stdinPrompt ?? '', 'utf8');
   });

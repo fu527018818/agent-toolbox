@@ -102,3 +102,12 @@ test('redaction hides the configured URL and its authority without suppressing u
   assert.equal(local(command), command);
   assert.equal(local('http://localhost:80 or https://proxy.invalid.'), '[proxy] or [proxy].');
 });
+
+test('credential-bearing proxy URLs stay masked after a port change or opt-out', () => {
+  for (const env of [{}, { HTTPS_PROXY: 'http://proxy.invalid:8123' }]) {
+    const redact = proxyRedactor(env);
+    const command = 'npm test --proxy=http://user:old%40pw@proxy.invalid:8124 --url=https://public.invalid/status';
+    assert.equal(redact(command), 'npm test --proxy=[proxy] --url=https://public.invalid/status');
+    assert.equal(redact('socks5h://user:pw@[::1]:9000'), '[proxy]');
+  }
+});

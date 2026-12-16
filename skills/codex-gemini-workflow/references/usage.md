@@ -190,9 +190,13 @@ const cancelled = { ...original, action: "resume", resume: { ...result.continuat
 | `blocked/decision_required` | 根据 `questions` 解决授权内问题，必要时询问用户。有凭据时才能回复。 |
 | `needs_review` | 说明进程错误或权限拒绝，核实 `worker.errors` 和 `worker.deniedActions`。确认可继续后才回复。 |
 | 其他 `blocked` | 检查工作区、权限或凭据。`workspace_busy` 表示已有写任务，`superseded_write` 表示有后续写入尝试。 |
-| `failed`、`model_at_capacity`、`cancelled` | 保留现场并报告原因。`checks_not_passed` 的 `unresolved` 列出缺失或未通过的命令。禁止猜测会话、自动重放或换模型。 |
+| `failed`、`model_at_capacity`、`cancelled` | 保留现场并报告原因。`checks_not_passed` 的 `unresolved` 按定稿中的序号列出缺失、未通过或与工具记录冲突的门禁。禁止猜测会话、自动重放或换模型。 |
 
-即使任务失败或中断，也要汇报已有的 `checks`。按顺序列出命令和退出码，包括失败后重新执行的记录。门禁按同一命令最后一次退出码判断。没有测试结果时不得宣称通过。若摘要包含 `testReportGap`，一并说明观察到的测试步骤数和报告条数，明确缺失的结果无法确认，不推断命令或退出码。
+即使任务失败或中断，也要汇报已有的 `checks`，按顺序列出命令和退出码，包括失败后的重试。若 Git 检查失败或报告格式有误，仍会保留已经收到、格式正确的测试记录。保留代理地址的 `[proxy]` 标记，勿从原提示词恢复凭据。
+
+门禁按原命令逐条匹配，以最后一次尝试为准。`observedChecks` 记录工具活动中可精确匹配的执行结果，`gate` 从 1 开始，对应定稿中 `checks` 的顺序。若观察到失败而 Gemini 报告通过，或双方退出码不一致，要同时说明两者并报告门禁未通过。没有可匹配的工具记录时，依据 Gemini 的报告判断，注明结果来源。工作流不会自行复测。
+
+若摘要包含 `testReportGap`，一并说明观察到的测试步骤数和报告条数，明确缺失的结果无法确认，不推断命令或退出码。没有测试结果时不得宣称通过。
 
 ### 检索统计
 

@@ -9,8 +9,8 @@ import test from 'node:test';
 import { once } from 'node:events';
 import { workerRequest } from '../scripts/gemini.mjs';
 import { finished } from 'node:stream/promises';
-import { alive, until } from '../../../tests/windows-worker-fixture.mjs';
-import { connect, snapshot, launch, workspace } from '../scripts/desktop.mjs';
+import { alive, removeFixture, until } from '../../../tests/windows-worker-fixture.mjs';
+import { connect, snapshot, launch, summary, workspace } from '../scripts/desktop.mjs';
 import { progressDirectory, readProgress } from '../scripts/progress.mjs';
 import { report } from '../scripts/retrieval-report.mjs';
 import { retrievalDirectory } from '../scripts/retrieval.mjs';
@@ -29,10 +29,7 @@ const cli = fileURLToPath(new URL('../scripts/workflow.mjs', import.meta.url));
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow desktop '));
-  t.after(() => {
-    assert.equal(path.dirname(tmp), path.resolve(os.tmpdir()));
-    fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  t.after(() => removeFixture(tmp));
   const cwd = path.join(tmp, 'git');
   fs.mkdirSync(cwd);
   assert.equal(spawnSync('git', ['init', '-q'], { cwd, windowsHide: true }).status, 0);
@@ -452,6 +449,43 @@ test('delegate and collaborative IPC apply the proxy mode per AGY launch without
   const followup = await launch({ ...plan, resume: { ...proposal.continuation, ...reply } }, 8333, 'inherit');
   const done = await launch(handoff(task, followup), 8444);
   assert.equal(done.sessionId, proposal.sessionId);
+});
+
+test('both Worker transports reconcile declared exits before redacting checks and diagnostics', windows, async t => {
+  for (const mode of ['delegate', 'collaborate']) {
+    for (const scenario of ['wrong', 'retry', 'missing', 'collision', 'unrelated']) {
+      const fx = fixture(t);
+      const command = 'node custom.mjs --proxy=http://fixture:secret@proxy.invalid:8123';
+      const task = { ...fx.task, mode, checks: [command], allowedPaths: ['hello.txt', 'other.txt'] };
+      const run = fx.begin(task, { AGENT_TOOLBOX_PROXY_MODE: 'system', FIXTURE_PROXY: '8123',
+        NO_PROXY: 'local', GATE_CASE: scenario });
+      const { result } = await run.finished;
+      const card = fx.progress(run);
+      const view = summary(result);
+      assert.doesNotMatch(JSON.stringify([result, card, view]), /fixture:secret|proxy\.invalid/);
+      const passed = ['retry', 'unrelated'].includes(scenario);
+      assert.equal(result.status, passed ? 'completed' : 'failed', JSON.stringify(view));
+      assert.equal(fx.records().length, 1);
+      if (!passed) {
+        assert.equal(result.reason, 'checks_not_passed');
+        assert.equal(result.continuation, undefined);
+        assert.match(view.issues[0], /Check #1/);
+        assert.ok(!card.recent.some(row => row.text.includes('全部通过')));
+      }
+      if (scenario === 'wrong') {
+        assert.deepEqual(view.observedChecks, [{ gate: 1, failed: true, exitCode: 7 }]);
+        assert.match(view.issues[0], /reported exit 0, observed exit 7/);
+        assert.equal(card.checks.gaps, 1);
+      } else if (scenario === 'retry') {
+        assert.deepEqual(view.checks.map(check => check.exitCode), [7, 0]);
+        assert.deepEqual(result.observedChecks.map(check => check.exitCode), [7, 0]);
+        assert.equal(result.testReportGap, undefined);
+      } else if (scenario === 'unrelated') {
+        assert.deepEqual(view.testReportGap, { observed: 2, reported: 1 });
+      }
+      if (scenario !== 'missing') assert.equal(view.checks[0].command, 'node custom.mjs --proxy=[proxy]');
+    }
+  }
 });
 
 test('both Worker transports distinguish provider throttling from ordinary diagnostic text', windows, async t => {

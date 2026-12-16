@@ -213,9 +213,9 @@ export function createProgress(thread, root, directory = progressDirectory()) {
     } else if (type === 'checks_completed') {
       view.files = data.files;
       if (current) current.state = data.gaps ? 'blocked' : 'done';
-      view.checks = data.checks ? { total: data.checks, failed: data.failed } : null;
+      view.checks = data.checks ? { total: data.checks, failed: data.failed, ...(data.gaps && { gaps: data.gaps }) } : null;
       if (data.checks) record('检查', '报告 ' + data.checks + ' 项检查，' +
-        (data.failed ? data.failed + ' 项失败' : '全部通过'), event, data.failed > 0);
+        (data.gaps ? '门禁未通过' : data.failed ? data.failed + ' 项失败' : '全部通过'), event, data.gaps > 0 || data.failed > 0);
     } else if (type === 'stage_failed') {
       if (current) current.state = data.cancelled ? 'stopped' : 'blocked';
       record('异常', stages[stage] ?? '执行阶段', event, true);

@@ -5,7 +5,7 @@ import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { bindCodexTurn, interruptMarker } from './codex-turn.mjs';
 import { consume, readPause, reserveWorkspace, restorePause, savePause } from './checkpoints.mjs';
 import { eventStream, expectsCleanExit, summarizeStages, terminalType } from './events.mjs';
-import { parseRequest, planningScope } from './contracts.mjs';
+import { parseRequest, planningScope, recoverChecks } from './contracts.mjs';
 import { isCapacityError } from './provider-status.mjs';
 import { createGeminiTask } from './worker-client.mjs';
 import { buildGraph } from './graph.mjs';
@@ -68,6 +68,13 @@ export async function runWorkflow(input, options = {}) {
         result.unresolved = [...result.unresolved, cause.message];
       }
     }
+    if (!state.report) result.checks = recoverChecks(runtime.received);
+    // Preserve observed exits even when the report is missing or disagrees.
+    const observed = [...(runtime.testSteps ?? [])].sort(([a], [b]) => a - b)
+      .flatMap(([, row]) => row.gate == null ? [] : [{
+        gate: row.gate + 1, exitCode: row.exitCode, failed: row.failed
+      }]);
+    if (observed.length) result.observedChecks = observed;
     // An activity label can reveal an omitted test, never prove that a gate passed.
     if (runtime.testSteps?.size > result.checks.length) {
       result.testReportGap = { observed: runtime.testSteps.size, reported: result.checks.length };

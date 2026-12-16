@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import cp, { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { test, after } from 'node:test';
-import { alive, started, until, windows, workerFixture } from './windows-worker-fixture.mjs';
+import { alive, removeFixture, started, until, windows, workerFixture } from './windows-worker-fixture.mjs';
 
 // Isolate concurrency and session state from live workers before loading the runtime.
 const temp = os.tmpdir();
@@ -292,4 +292,20 @@ test('Windows jobs outlive timer cleanup and reap descendants on normal and exce
     if (fail === 'yes') assert.match(worker.errors, /fixture exception/);
     await until(() => ids.every(pid => !alive(pid)));
   }
+});
+
+test('Windows fixture cleanup waits for a process holding its working directory', windows, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'busy-fixture-'));
+  const child = cp.spawn(process.execPath, ['-e', 'process.stdin.resume()'], { cwd: dir, windowsHide: true });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    child.stdin.end();
+    await closed;
+    await removeFixture(dir);
+  });
+  await once(child, 'spawn');
+  assert.throws(() => fs.rmdirSync(dir), { code: 'EBUSY' });
+  const release = setTimeout(() => child.stdin.end(), 150);
+  try { await removeFixture(dir); } finally { clearTimeout(release); }
+  assert.equal(fs.existsSync(dir), false);
 });

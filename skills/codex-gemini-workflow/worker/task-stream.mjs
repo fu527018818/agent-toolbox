@@ -44,12 +44,12 @@ export function serveTask(validateRequest) {
     const error = geminiAdapter.consume(result, event, data => {
       if (active.probe) data.retrieval = active.probe(data, event.step_update);
       send({ type: 'activity', ...data });
-    }, active.invocation.cwd, active.invocation.addDir);
+    }, active.invocation.cwd, active.invocation.addDir, active.invocation.checkCommands);
     active.complete = result.completed;
     return error;
   }
 
-  function receive(line, diagnostic) {
+  function receive(line, diagnostic, redact) {
     if (stopped || !line.trim()) return;
     if (diagnostic && geminiAdapter.isModelAtCapacityText(line)) throw new Error('model_at_capacity');
     if (!active) {
@@ -80,7 +80,7 @@ export function serveTask(validateRequest) {
     if (result.ok) rememberSession('gemini', invocation, session);
     result.usage = parsed.usage;
     active = undefined;
-    send({ type: 'result', result });
+    send({ type: 'result', result: geminiAdapter.finalize(result, invocation, redact) });
   }
 
   function launch(invocation) {
@@ -106,7 +106,8 @@ export function serveTask(validateRequest) {
       const lines = createInterface({ input: stream, crlfDelay: Infinity });
       lines.on('error', fail);
       lines.on('line', line => {
-        try { receive(redact(line), stream === child.stderr); } catch (error) { fail(error); }
+        const diagnostic = stream === child.stderr;
+        try { receive(diagnostic ? redact(line) : line, diagnostic, redact); } catch (error) { fail(error); }
       });
     }
     child.stdout.once('close', () => {

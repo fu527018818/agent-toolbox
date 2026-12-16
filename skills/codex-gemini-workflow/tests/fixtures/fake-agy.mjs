@@ -95,10 +95,25 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   send({ event: 'step_update', step_update: { step_index: 1, tool_info: { name: 'private tool' } } });
   const checks = args.includes('accept-edits') ? JSON.parse(prompt.split('\n').at(-1)).checks : [];
+  if (process.env.GATE_CASE) {
+    const run = (step_index, command, exit_code) => {
+      send({ event: 'step_update', step_update: { step_index, state: 'ACTIVE',
+        tool_info: { name: 'run_command', parameters: JSON.stringify({ CommandLine: command }) } } });
+      send({ event: 'step_update', step_update: { step_index, state: 'DONE',
+        tool_info: { output: { exit_code } } } });
+    };
+    const scenario = process.env.GATE_CASE;
+    run(10, checks[0], ['wrong', 'retry'].includes(scenario) ? 7 : 0);
+    if (scenario === 'retry') run(11, checks[0], 0);
+    if (scenario === 'unrelated') run(12, 'pytest unrelated', 1);
+  }
   const structured_output = FAULT === 'plan' ?
     { status: 'blocked', message: 'Need a decision', questions: ['Which greeting?'], checks: [] } :
     { status: 'completed', message: planning ? 'proposed steps' : second ? 'continued' : 'done', questions: [],
       checks: checks.map(command => ({ command, exitCode: 0 })) };
+  if (process.env.GATE_CASE === 'retry') structured_output.checks.unshift({ command: checks[0], exitCode: 7 });
+  if (process.env.GATE_CASE === 'missing') structured_output.checks = [];
+  if (process.env.GATE_CASE === 'collision') structured_output.checks[0].command = checks[0].replace(process.env.HTTPS_PROXY, '[proxy]');
   const conversation_id = FAULT === 'changed' ? 'another' : SESSION;
   const response = { event: 'result', result: { status: 'SUCCESS', conversation_id, num_turns: seq,
     usage: { total_tokens: 10 * seq, input_tokens: 7 * seq }, denied_actions: process.env.DENIED ? ['test'] : [],

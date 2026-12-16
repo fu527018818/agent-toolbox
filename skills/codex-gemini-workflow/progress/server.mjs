@@ -18,7 +18,7 @@ const planStep = z.object({ title: text, state: z.enum(['pending', 'active', 'do
 // Only send task information to the card. Tool counters, logs and issues stay in the local snapshot.
 const schema = z.object({
   id, name: text, round: count,
-  files: count.nullable(), checks: z.object({ total: count, failed: count }).nullable(),
+  files: count.nullable(), checks: z.object({ total: count, failed: count, gaps: count.optional() }).nullable(),
   started: count, elapsed: count, updated: count, activity: count, phase: text,
   status: z.enum(['running', ...terminalStatuses]),
   recent: z.array(row).max(12),

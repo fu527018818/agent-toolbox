@@ -9,13 +9,30 @@ import { runWorkerOnce } from './worker-client.mjs';
 import { initial, stop } from './state.mjs';
 import { allowed, inspectWorkspace, workspaceDigest, workspaces } from './workspace.mjs';
 
-// Only the App's explicit commands gate completion. Keep all attempts in the report.
-function checkGaps(commands, checks) {
-  const latest = new Map(checks.map(({ command, exitCode }) => [command, exitCode]));
-  return commands.flatMap(command => {
-    if (!latest.has(command)) return ['Missing check: ' + command];
-    const code = latest.get(command);
-    return code === 0 ? [] : [command + ' exited ' + code];
+// Compare only exact declared commands. The Worker sends their zero-based
+// indices privately. Public diagnostics use one-based numbers, never raw URLs.
+function checkGaps(commands, checks, reportedGates, steps) {
+  const latest = new Map();
+  checks.forEach(({ command, exitCode }, index) => {
+    const gate = reportedGates ? reportedGates[index] : commands.indexOf(command);
+    if (gate >= 0) latest.set(gate, exitCode);
+  });
+  const observed = new Map();
+  for (const [step, value] of steps ?? []) {
+    if (value.gate == null || observed.get(value.gate)?.step >= step) continue;
+    observed.set(value.gate, { ...value, step });
+  }
+  return commands.flatMap((command, gate) => {
+    if (commands.indexOf(command) !== gate) return [];
+    const label = 'Check #' + (gate + 1);
+    const actual = observed.get(gate);
+    const code = latest.get(gate);
+    if (code == null) return [label + ' was not reported'];
+    if (actual && ((actual.exitCode != null && actual.exitCode !== code) || (actual.failed && code === 0))) {
+      const evidence = actual.exitCode == null || (actual.failed && actual.exitCode === 0) ? 'failure' : 'exit ' + actual.exitCode;
+      return [label + ' reported exit ' + code + ', observed ' + evidence];
+    }
+    return code === 0 ? [] : [label + ' exited ' + code];
   });
 }
 
@@ -54,7 +71,12 @@ export function createNodes(runtime) {
           if (config.signal.aborted) return;
           if (value.tool === 'test' && Number.isSafeInteger(value.step) &&
               ['completed', 'failed'].includes(value.status)) {
-            (runtime.testSteps ??= new Set()).add(value.step);
+            const gate = Number.isSafeInteger(value.gate) && value.gate >= 0 &&
+              value.gate < current.task.checks?.length ? value.gate : undefined;
+            (runtime.testSteps ??= new Map()).set(value.step, {
+              gate, failed: value.status === 'failed',
+              exitCode: Number.isSafeInteger(value.exitCode) ? value.exitCode : null
+            });
           }
           runtime.retrieval?.observe(stage, round, value);
           Object.assign(data, counters(value));
@@ -131,6 +153,7 @@ export function createNodes(runtime) {
       const entry = { stage, round, usage: null };
       usage.gemini.push(entry);
       const response = await worker(request, { threadId, turnId, signal, activity, task, round, retrievalKey: runtime.retrieval?.key });
+      runtime.received = response?.result;
       poll();
       const workerResult = validate(response, workerSchema, 'worker');
       entry.usage = tokens(workerResult.result.usage);
@@ -150,7 +173,7 @@ export function createNodes(runtime) {
       try { update.report = parseOutput(result.structuredOutput ?? result.lastMessage, reportSchema); }
       catch (cause) { if (!failure) throw cause; }
       const { report } = update;
-      const gaps = report ? checkGaps(task.checks ?? [], report.checks) : [];
+      const gaps = report ? checkGaps(task.checks ?? [], report.checks, result.reportedGates, runtime.testSteps) : [];
       if (report && task.action === 'execute') {
         const failed = report.checks.filter(check => check.exitCode !== 0).length;
         emit('checks_completed', 'checks', roundsUsed,
@@ -162,7 +185,7 @@ export function createNodes(runtime) {
       }
       if (failure) {
         const reason = abortedReason || (outcome === 'completed' ? 'worker_error' : outcome) || 'worker_error';
-        const unresolved = [error, ...errors, ...deniedActions, ...conflicts].filter(Boolean);
+        const unresolved = [error, ...errors, ...deniedActions, ...conflicts, ...gaps].filter(Boolean);
         return { ...update, ...stop(failure, reason, unresolved) };
       }
       if (report.status === 'blocked') return { ...update, ...stop('blocked', 'decision_required', report.questions) };

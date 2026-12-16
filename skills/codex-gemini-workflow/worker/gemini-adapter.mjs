@@ -170,7 +170,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
   return {
     command: env.AGY_BIN || 'agy',
     args,
-    cwd, addDir: options.addDir,
+    cwd, addDir: options.addDir, checkCommands: options.checkCommands,
     mode,
     effort,
     readOnly,
@@ -182,7 +182,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
 }
 
 const toolSteps = new WeakMap();
-function consume(result, event, report, cwd, addDir) {
+function consume(result, event, report, cwd, addDir, checkCommands) {
   result.deniedActions ??= [];
   result.status ??= null;
   result.numTurns ??= null;
@@ -194,17 +194,21 @@ function consume(result, event, report, cwd, addDir) {
         Number.isSafeInteger(step.step_index) && step.step_index >= 0) {
       if (!toolSteps.has(result)) toolSteps.set(result, { calls: new Map(), failures: new Set(), retry: trackRetries() });
       const { calls, failures, retry } = toolSteps.get(result);
-      const current = toolActivity(step, cwd, retry, addDir);
+      const current = toolActivity(step, cwd, retry, addDir, checkCommands);
       const previous = calls.get(step.step_index);
       if (current.tool === 'other' && previous) current.tool = previous.tool;
       if (current.tool === 'command' && ['test', 'search'].includes(previous?.tool)) current.tool = previous.tool;
       if (current.operation === 'search' && previous?.operation) current.operation = previous.operation;
-      for (const key of ['file', 'operation', 'focus', 'plan', 'planTotal', 'planDone', 'exitCode', 'matches', 'cause']) {
+      for (const key of ['file', 'operation', 'focus', 'plan', 'planTotal', 'planDone', 'gate', 'exitCode', 'matches', 'cause']) {
         if (previous?.[key] != null) current[key] ??= previous[key];
       }
       if (current.status === 'failed') failures.add(step.step_index);
       const finished = previous && ['completed', 'failed'].includes(previous.status);
+      // AGY may supply the command, terminal state and exit code in separate updates.
+      if (current.gate != null) current.tool = 'test';
+      if (finished && current.status !== 'failed') current.status = previous.status;
       const changed = !previous || (!finished && Object.keys(current).some(key => current[key] !== previous[key])) ||
+        current.gate !== previous.gate || current.exitCode !== previous.exitCode ||
         (current.status === 'failed' && previous.status !== 'failed');
       if (changed) calls.set(step.step_index, current);
       result.toolCalls = calls.size;
@@ -237,6 +241,23 @@ export function parseStreamJsonOutput(stdout) {
   return parseTranscript(consume, stdout);
 }
 
+// Match commands inside the Worker before masking. Only the ordinal crosses
+// the private transport, so two distinct proxies cannot become the same gate.
+function finalize(result, invocation, redact) {
+  const commands = invocation.checkCommands;
+  const field = result.structuredOutput != null ? 'structuredOutput' : 'lastMessage';
+  let report = result[field];
+  if (typeof report === 'string' && report.trimStart().startsWith('{')) {
+    try { report = JSON.parse(report); } catch { /* workflow validates the response */ }
+  }
+  if (Array.isArray(report?.checks)) {
+    if (commands?.length) result.reportedGates = report.checks.map(check => commands.indexOf(check?.command));
+    // Normalize escaped characters in a JSON string before matching proxy URLs.
+    if (typeof result[field] === 'string') result[field] = JSON.stringify(report);
+  }
+  return JSON.parse(JSON.stringify(result, (_, value) => typeof value === 'string' ? redact(value) : value));
+}
+
 export const geminiAdapter = {
-  provider: 'gemini', build: buildGeminiInvocation, consume, isModelAtCapacityText
+  provider: 'gemini', build: buildGeminiInvocation, consume, finalize, isModelAtCapacityText
 };

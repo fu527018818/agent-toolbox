@@ -5,10 +5,25 @@ import { validScopes } from './workspace.mjs';
 const text = z.string().refine(value => Boolean(value.trim()));
 export const strings = z.array(text);
 export const session = text.refine(id => !/^-|\s/.test(id));
+const checkSchema = z.strictObject({ command: text, exitCode: z.int() });
 export const reportSchema = z.strictObject({
   status: z.enum(['completed', 'blocked', 'failed']), message: text, questions: strings,
-  checks: z.array(z.strictObject({ command: text, exitCode: z.int() }))
+  checks: z.array(checkSchema)
 }).refine(report => (report.status === 'blocked') === Boolean(report.questions.length));
+
+// A failed scan or a malformed report must not erase independently valid
+// attempts. Recovered rows are for disclosure only, never for passing a gate.
+export function recoverChecks(result) {
+  let raw = result?.structuredOutput ?? result?.lastMessage;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return []; }
+  }
+  if (!Array.isArray(raw?.checks)) return [];
+  return raw.checks.flatMap(row => {
+    const parsed = checkSchema.safeParse(row);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
 
 export const workerSchema = z.object({
   code: z.int().nullable(),

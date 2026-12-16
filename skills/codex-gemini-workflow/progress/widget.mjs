@@ -66,8 +66,8 @@ function paint(updateList = true) {
   metrics.replaceChildren();
   if (files != null) metrics.append(element('span', '变更 ' + files + ' 个文件'));
   if (checks) metrics.append(element('span', checks.total ?
-    '报告 ' + checks.total + ' 项检查，' + (checks.failed ? checks.failed + ' 项失败' : '全部通过') :
-    '未报告检查结果', checks.failed ? 'failed' : ''));
+    '报告 ' + checks.total + ' 项检查，' + (checks.gaps ? '门禁未通过' : checks.failed ? checks.failed + ' 项失败' : '全部通过') :
+    '未报告检查结果', checks.failed || checks.gaps ? 'failed' : ''));
 
   const rows = recent.filter((row, i) => (i === 0 || row.label !== '开始') && !(view.notice && row.label === '结果') &&
     recent.findIndex(other => other.text === row.text) === i).slice(0, 4);

@@ -704,3 +704,55 @@ test('terminal summaries keep failed checks, expose missing attempts and do not 
   assert.deepEqual(view.testReportGap, { observed: 2, reported: 1 });
   assert.doesNotMatch(JSON.stringify([view, deps.events]), /private/);
 });
+
+test('a failed Git inspection preserves all valid attempts from the received report', async t => {
+  const { cwd, task } = project(t);
+  const checks = [{ command: 'npm test', exitCode: 3 }, { command: 'npm test', exitCode: 0 }];
+  const deps = mockGemini(() => {
+    fs.renameSync(path.join(cwd, '.git'), path.join(cwd, 'unavailable-git'));
+    return { structuredOutput: { ...delegated, checks } };
+  });
+  const result = await runWorkflow({ ...task, checks: ['npm test'] }, deps);
+  assert.equal(result.status, 'failed');
+  assert.match(result.reason, /git/i);
+  assert.equal(result.continuation, undefined);
+  assert.deepEqual(summary(result).checks, checks);
+  assert.equal(deps.calls.length, 1);
+});
+
+test('a malformed report discloses valid rows without authorizing completion', async t => {
+  const { task } = project(t);
+  const attempt = { command: 'npm test', exitCode: 0 };
+  for (const malformed of [
+    { ...delegated, questions: ['invalid combination'], checks: [attempt] },
+    JSON.stringify({ ...delegated, checks: [null, { command: 'private', exitCode: 'unknown' }, attempt] })
+  ]) {
+    const result = await runWorkflow({ ...task, checks: ['npm test'] },
+      mockGemini(() => ({ structuredOutput: malformed })));
+    assert.equal(result.status, 'failed');
+    assert.equal(result.continuation, undefined);
+    assert.deepEqual(summary(result).checks, [attempt]);
+    assert.doesNotMatch(JSON.stringify(summary(result)), /private/);
+  }
+});
+
+test('gate evidence follows the last attempt of that command, even with out-of-order updates', async t => {
+  const { task } = project(t);
+  const commands = ['npm test', 'run custom'];
+  const checks = commands.map(command => ({ command, exitCode: 0 }));
+  for (const failed of [true, false]) {
+    const deps = mockGemini(() => ({ structuredOutput: { ...delegated, checks } }));
+    const result = await runWorkflow({ ...task, checks: commands }, { ...deps, worker(request, context) {
+      context.activity({ tool: 'test', step: 9, gate: 1, status: failed ? 'failed' : 'completed', exitCode: failed ? 2 : 0 });
+      context.activity({ tool: 'test', step: 3, gate: 1, status: 'failed', exitCode: 1 });
+      context.activity({ tool: 'test', step: 10, gate: 0, status: 'completed', exitCode: 0 });
+      return deps.worker(request, context);
+    } });
+    assert.equal(result.status, failed ? 'failed' : 'completed');
+    if (failed) assert.match(result.unresolved[0], /Check #2 reported exit 0, observed exit 2/);
+    assert.deepEqual(result.testReportGap, { observed: 3, reported: 2 });
+    assert.equal(deps.calls.length, 1);
+    assert.equal(deps.sdkCalls, 0);
+    assert.ok(!deps.events.some(event => 'gate' in event.data));
+  }
+});

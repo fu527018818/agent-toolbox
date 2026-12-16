@@ -113,10 +113,12 @@ export function proxyRedactor(env) {
     const authority = url.replace(/^[\w+.-]+:\/\//, '');
     if (authority.includes('@') || /:\d+$/.test(authority)) values.add(authority);
   }
-  if (!values.size) return line => line;
+  // A resumed brief can still contain a prior proxy after the port changed.
+  const credentials = /\b(?:https?|socks(?:4a?|5h?)?):\/\/[^/\s"'\\?#]+@(?:\[[a-f\d:]+\]|[\w.-]+)(?::\d+)?/gi;
+  if (!values.size) return line => line.replace(credentials, '[proxy]');
   const patterns = [...values].sort((a, b) => b.length - a.length)
     .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   // A different port or a longer hostname may be part of a test command.
   const exact = new RegExp('(?<![\\w.-])(?:' + patterns.join('|') + ')(?![\\w-]|[.:]\\w)', 'g');
-  return line => line.replace(exact, '[proxy]');
+  return line => line.replace(credentials, '[proxy]').replace(exact, '[proxy]');
 }

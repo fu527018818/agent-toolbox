@@ -80,6 +80,7 @@ export function workerRequest(task, sessionId, changedFiles = [], message) {
     ...(review && !sessionId ? { review } : {}),
     ...(readOnly ? { effort: action === 'review' ? 'high' : task.effort ?? 'medium' } : {}),
     ...(task.additionalWorkspaces && { addDir: task.additionalWorkspaces.map(scope => scope.cwd) }),
+    ...(task.checks?.length && { checkCommands: task.checks }),
     cwd, prompt, progress: true, readOnly, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
     denyRules: ['command(regex:.*workflow\\.mjs.*)'],
     outputSchema: reportOutput
