@@ -1,11 +1,11 @@
-import { App } from '@modelcontextprotocol/ext-apps/app-with-deps';
+import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-with-deps';
 
 const app = new App({ name: 'gemini-progress', version: '1.0.0' }, {}, { autoResize: true });
 const find = selector => document.querySelector(selector);
 const card = find('#card');
 const clock = ms => [Math.floor(ms / 60000), Math.floor(ms / 1000) % 60]
   .map(n => String(n).padStart(2, '0')).join(':');
-let view, timer, request;
+let taskId, inputId, view, timer, request;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -45,37 +45,14 @@ function showStep(step) {
   return item;
 }
 
-function timedList(selector, rows, render) {
-  const list = find(selector);
-  const position = list.scrollTop;
-  list.replaceChildren(...rows.map((row, index) => {
-    const item = element('li', '', row.failed ? 'failed' : '');
-    item.append(element('time', clock(row.at)), render(row, rows[index - 1]));
-    return item;
-  }));
-  list.scrollTop = position;
-}
-
-function showIssue(issue) {
-  const body = element('span', issue.action + '失败，' + issue.reason);
-  body.append(element('small', issue.impact + '。' + (issue.recovered ? '相同操作已重试成功。' : '尚未确认恢复。'),
-    issue.recovered ? 'resolved' : ''));
-  return body;
-}
-
-function showLog(row, previous) {
-  const body = element('span', row.text);
-  const status = { in_progress: '进行中', completed: '已完成', failed: '失败' }[row.status] ?? '已调用';
-  const newGroup = row.owner !== previous?.owner || row.round !== previous?.round;
-  body.append(element('small', [newGroup && row.owner, newGroup && row.round && '第 ' + row.round + ' 轮',
-    row.step != null && '#' + row.step, row.label, status, row.exitCode != null && '退出码 ' + row.exitCode]
-    .filter(Boolean).join(' · ')));
-  return body;
+function showActivity(row) {
+  const item = element('li', '', row.failed ? 'failed' : '');
+  item.append(element('time', clock(row.at)), element('span', row.text));
+  return item;
 }
 
 function paint(updateList = true) {
-  const { status, phase, recent, checks, updated, started, elapsed, round, activity, files,
-    steps = [], issues = [], log = [], calls, failures } = view;
+  const { status, phase, recent, checks, updated, started, elapsed, round, activity, files, steps = [] } = view;
   const now = Date.now();
   const running = status === 'running';
   const quiet = running && now - updated > 125000;
@@ -105,41 +82,34 @@ function paint(updateList = true) {
 
   const rows = recent.filter((row, i) => (i === 0 || row.label !== '开始') && !(view.notice && row.label === '结果') &&
     recent.findIndex(other => other.text === row.text) === i).slice(0, 4);
-  timedList('#recent', rows, row => element('span', row.text));
-  if (!rows.length) find('#recent').append(element('li', '等待首条活动…'));
-
-  find('#issues').hidden = !failures;
-  const recovered = issues.filter(item => item.recovered).length;
-  find('#issues summary span').textContent = failures + ' 次工具异常' + (recovered ? '，已恢复 ' + recovered + ' 次' : '');
-  timedList('#issues ol', issues, showIssue);
-  const more = failures - issues.length;
-  find('#issues p').textContent = more > 0 ? '另有 ' + more + ' 次异常未保留详情，原因和恢复情况未知。' : '';
-  find('#issues p').hidden = more <= 0;
-  find('#log summary small').textContent = calls + ' 次调用';
-  find('#log p').textContent = log.length ?
-    '显示最近 ' + log.length + ' 次调用的脱敏记录，已隐藏参数和输出。' : '暂无可用的工具记录。';
-  timedList('#log ol', log, showLog);
+  find('#recent').replaceChildren(...rows.map(showActivity));
+  if (!rows.length) find('#recent').append(element('li', running ? '等待首条活动…' : '暂无活动记录'));
 }
 
 async function refresh() {
   clearTimeout(timer);
-  if (request || !view || !card.open || document.hidden) return;
-  const current = view;
-  request = current;
+  if (request || !taskId || !card.open || document.hidden) return;
+  const current = request = taskId;
   try {
     const { structuredContent: next } = await app.callServerTool(
-      { name: 'get_progress', arguments: { id: current.id } }, { timeout: 6000 });
-    if (view !== current) return;
-    if (next?.id !== current.id) throw Error('Missing progress');
+      { name: 'get_progress', arguments: { id: current } }, { timeout: 6000 });
+    if (taskId !== current) return;
+    if (next?.id !== current) throw Error('Missing progress');
+    const changed = !view || next.updated !== view.updated || next.status !== view.status;
     view = next;
-    paint(next.updated !== current.updated || next.status !== current.status);
+    paint(changed);
+    find('#note').textContent = '';
+    card.hidden = false;
     const interval = view.status === 'running' ? 2000 : view.status === 'ready_for_acceptance' ? 5000 : 0;
     if (interval && card.open && !document.hidden) timer = setTimeout(refresh, interval);
   } catch {
-    if (view !== current) return;
+    if (taskId !== current) return;
+    find('#note').textContent = '';
+    card.hidden = false;
     card.classList.add('warning');
     find('.state').textContent = '读取暂停';
-    find('#message').textContent = '进度暂不可用或已过期。已保留上次结果，可点击刷新。';
+    find('#message').textContent = view ? '进度暂不可用或已过期。已保留上次结果，可点击刷新。' :
+      '暂时无法读取进度，请点击刷新。';
   } finally {
     if (request === current) request = undefined;
   }
@@ -152,26 +122,41 @@ card.ontoggle = () => {
   if (view) paint(false);
   refresh();
 };
-find('#issues').ontoggle = event => {
-  find('#issues summary small').textContent = event.target.open ? '收起详情' : '查看详情';
-};
 find('button').onclick = refresh;
 document.addEventListener('visibilitychange', refresh);
 app.addEventListener('hostcontextchanged', theme);
+app.addEventListener('toolinput', input => { inputId = input.arguments?.id; });
 app.addEventListener('toolresult', result => {
+  // Some hosts omit result metadata. The original tool input contains the same opaque id.
+  const id = result._meta?.progressId ?? inputId ?? result.structuredContent?.id;
+  if (result.isError || !/^[a-f0-9]{64}$/.test(id) || (inputId && id !== inputId)) {
+    find('#note').textContent = '进度不可用，请查看工作流结果。';
+    return;
+  }
+  if (taskId === id) return;
   clearTimeout(timer);
+  taskId = id;
+  view = undefined;
   request = undefined;
-  view = result.structuredContent;
-  card.hidden = !view?.id;
-  find('#note').textContent = card.hidden ? '进度不可用，请查看工作流结果。' : '';
-  if (!card.hidden) { paint(); refresh(); }
+  card.hidden = true;
+  find('#note').textContent = '正在读取进度…';
+  refresh();
 });
 app.onteardown = async () => {
   clearTimeout(timer);
-  view = undefined;
+  taskId = inputId = view = undefined;
   document.removeEventListener('visibilitychange', refresh);
   return {};
 };
-app.connect().then(() => theme(app.getHostContext())).catch(() => {
+// Codex can serialize missing optional fields as null. Normalize the desktop
+// notification before the Apps SDK validates it, without relaxing its origin checks.
+const transport = new PostMessageTransport(window.parent, window.parent);
+transport.onmessage = message => {
+  if (message.method !== 'ui/notifications/tool-result') return;
+  for (const key of ['structuredContent', '_meta']) {
+    if (message.params?.[key] === null) delete message.params[key];
+  }
+};
+app.connect(transport).then(() => theme(app.getHostContext())).catch(() => {
   find('#note').textContent = '无法连接到进度服务。';
 });

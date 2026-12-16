@@ -16,8 +16,8 @@ export function describeTool(data) {
   let action = tool === 'steps' ? actions.steps : operations[operation] ?? actions[tool];
   if (file) action = tool === 'search' ? '在 ' + file + ' 中' + action :
     (tool === 'read' && !operation ? '读取' : tool === 'edit' ? '修改' : action) + ' ' + file;
-  const exit = exitCode == null ? '' : '退出码 ' + exitCode;
   if (status === 'failed') {
+    const exit = exitCode == null ? '' : '退出码 ' + exitCode;
     const reason = [causes[data.cause], exit].filter(Boolean).join('，') || '工具未提供失败原因';
     const impact = data.cause === 'noMatch' ? '本次搜索没有命中' : impacts[tool] ?? '本次操作结果不可用';
     return { action, text: action + '失败，' + reason, issue: { action, reason, impact } };
@@ -32,9 +32,6 @@ export function describeTool(data) {
       detail: [focus, count].filter(Boolean).join('，') };
   }
   if (matches != null) return { action, text: action + '，' + (matches ? '找到 ' + matches + ' 处匹配' : '没有匹配') };
-  if (exit) return { action, text: '已' + action + '，' + exit };
-  if (tool === 'search' && operation !== 'directory') return { action, text: '已' + action + '，未报告匹配数' };
-  if (['test', 'command', 'command_execution'].includes(tool)) return { action, text: '已' + action + '，未报告退出码' };
   return { action, text: '已' + action };
 }
 
@@ -53,8 +50,8 @@ export function outcomeMessage(result, phase) {
   if (status === 'completed' || status === 'accepted') return '';
   if (reason === 'decision_required') return '需要你决定。请在对话中确认待解决的问题。';
   const detail = stage === 'shutdown' ? 'Gemini 退出异常' :
-    result.worker?.deniedActions?.length ? '工具权限被拒绝' :
+    result.worker?.deniedActions?.length ? '操作权限被拒绝' :
     Object.hasOwn(reasons, reason) ? reasons[reason] : phase;
-  if (status === 'needs_review') return detail + '。自动执行已暂停，等待 Codex 复核。';
+  if (status === 'needs_review') return (detail === phase ? '' : detail + '。') + '自动执行已暂停，等待 Codex 复核。';
   return detail + '。任务已停止，请在对话中查看处理建议。';
 }

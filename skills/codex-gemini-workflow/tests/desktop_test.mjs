@@ -63,6 +63,11 @@ function fixture(t) {
     for (let event; (event = await run.waitForEvent());) events.push(event);
     const { result } = await run.finished;
     assert.ok(!JSON.stringify(events).includes('private tool'));
+    assert.ok(events.length <= 2);
+    if (events.length === 2) {
+      assert.equal(events[0].type, 'workflow_started');
+      assert.equal(events[0].cardId, task.resume ? undefined : run.cardId);
+    }
     assert.equal(events.at(-1).data.status, result.status);
     if (run.cardId) {
       const card = progress(run);
@@ -75,7 +80,7 @@ function fixture(t) {
     }
     if (task.mode === 'delegate') {
       assert.ok(events.every(e => e.source !== 'codex-sdk'));
-      assert.equal(run.progress()['codex-sdk'], undefined);
+      assert.equal(run.progress().status, result.status);
       assert.deepEqual(result.usage.sdk, []);
     }
     return result;

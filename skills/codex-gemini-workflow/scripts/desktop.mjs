@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expectsCleanExit, important, terminalStatuses, terminalType } from './events.mjs';
+import { expectsCleanExit, terminalStatuses, terminalType } from './events.mjs';
 import { createProgress } from './progress.mjs';
 export { snapshot, workspace } from './workspace.mjs';
 
@@ -26,14 +26,43 @@ export function launch(requestMeta, task, { card = true } = {}) {
   return run;
 }
 
+// Keep the full result and its single-use credentials local. A terminal summary
+// carries the deliverable, verification evidence or decisions, never telemetry.
+export function summary(result) {
+  const { status, stage, reason, message, questions, changedFiles, checks, evidence, selfReview, unresolved } = result;
+  if (status === 'accepted') return { status };
+  const output = { status };
+  if (!expectsCleanExit(status)) Object.assign(output, { stage, reason });
+  if (message) output.message = message;
+  if (questions?.length) output.questions = questions;
+  if (changedFiles?.length) output.changedFiles = changedFiles;
+  if (checks?.length) output.checks = checks;
+  if (status === 'ready_for_acceptance') {
+    output.evidence = evidence;
+    output.selfReview = selfReview;
+  }
+  if (unresolved?.length && !(reason === 'decision_required' && questions?.length)) {
+    // Provider errors can contain a raw tool payload or many repeated attempts.
+    // Keep structured workflow decisions, conflicts and review findings intact.
+    if (result.worker && ['needs_review', 'failed', 'model_at_capacity'].includes(status)) {
+      const messages = unresolved.map(item => typeof item === 'string' ? item : item?.message);
+      output.issues = [...new Set(messages.filter(text => typeof text === 'string').map(text => text.slice(0, 240)))].slice(0, 3);
+      if (result.worker.deniedActions?.length) output.permissionDenied = true;
+      if (output.issues.length < unresolved.length || messages.some(text => text?.length > 240)) output.moreDetails = true;
+    } else output.unresolved = unresolved;
+  }
+  if (result.continuation) output.canContinue = true;
+  return output;
+}
+
 // Internal transport observer. No ability to start a model or dispatch work.
 export function observe(child, card) {
   const queue = [];
-  const activity = {};
   const { promise: finished, resolve, reject } = Promise.withResolvers();
   finished.catch(() => {}); // A caller may await the terminal event first.
   let pending, last, failure, exitTimer;
-  let closed = false, cancelling = false, stdout = '';
+  let started = false, closed = false, cancelling = false, stdout = '';
+  let progress = { status: 'starting' };
 
   function deliver(event) {
     if (pending) {
@@ -42,18 +71,19 @@ export function observe(child, card) {
       clearTimeout(waiter.timer);
       waiter.resolve(event);
     } else {
-      if (queue.length === 64) queue.shift();
       queue.push(event);
     }
   }
 
-  function waitForEvent({ timeoutMs = 240000 } = {}) {
+  function waitForEvent({ timeoutMs } = {}) {
     if (queue.length) return Promise.resolve(queue.shift());
     if (closed) return Promise.resolve(null);
     if (pending) throw new Error('Only one event wait can be active.');
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) throw new Error('Invalid timeoutMs.');
+    if (timeoutMs != null && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)) {
+      throw new Error('Invalid timeoutMs.');
+    }
     return new Promise(resolve => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs == null ? undefined : setTimeout(() => {
         pending = undefined;
         resolve({ type: 'wait_timeout' });
       }, timeoutMs);
@@ -71,9 +101,14 @@ export function observe(child, card) {
         (last && event.workflowId !== last.workflowId)) return;
     last = event;
     if (event.source === 'workflow' && event.data?.status) return; // terminal, released on close
-    activity[event.source] = event;
     card?.update(event);
-    if (important(event)) deliver(event);
+    progress = { status: 'running', stage: event.stage, round: event.round };
+    // Only the initial launch and process exit can ever wake a desktop waiter.
+    if (!started && event.source === 'workflow' && event.type === 'workflow_started') {
+      started = true;
+      const cardId = !event.data?.resuming && card?.id;
+      deliver(cardId ? { type: 'workflow_started', cardId } : { type: 'workflow_started' });
+    }
   }
   function onData(data) { stdout += data; }
   function onError(error) {
@@ -128,9 +163,9 @@ export function observe(child, card) {
       source: 'workflow', type, stage: result.stage, round: result.roundsUsed,
       timestamp: new Date().toISOString(), data: { status: result.status }
     };
-    activity.workflow = terminal;
+    progress = { status: result.status, stage: result.stage, round: result.roundsUsed };
     card?.update(terminal, result);
-    deliver(terminal);
+    deliver({ type, data: { status: result.status } });
     stdout = '';
   }
   lines.on('line', onLine);
@@ -143,7 +178,7 @@ export function observe(child, card) {
   return {
     finished, waitForEvent,
     get cardId() { return card?.id; },
-    progress() { return { ...activity }; },
+    progress() { return { ...progress }; },
     cancel() {
       if (closed || cancelling) return;
       cancelling = true;

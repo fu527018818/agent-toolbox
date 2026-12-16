@@ -29,8 +29,8 @@ summary::after{content:"";width:6px;height:6px;border:solid var(--dim);border-wi
 .brand{display:flex;gap:6px;align-items:center;font-size:15px;font-weight:620;white-space:nowrap}
 .mark{width:18px;height:18px;color:var(--accent)}
 .state{color:var(--accent);font-size:13px;overflow-wrap:anywhere}
-.done .state,.resolved{color:var(--good)}
-.warning .state,.warning #notice,.failed,#message,#issues>summary{color:var(--alert)}
+.done .state{color:var(--good)}
+.warning .state,.warning #notice,.failed,#message{color:var(--alert)}
 .elapsed{margin-left:auto;font-size:12px;color:var(--dim);white-space:nowrap}
 time{font:13px/1.55 Consolas,"SFMono-Regular",monospace;font-variant-numeric:tabular-nums;color:var(--dim)}
 section{margin:0 var(--pad)}
@@ -58,18 +58,9 @@ header{border-top:1px solid var(--line);padding:9px 0 5px}
 h2{margin:0 auto 0 0;color:var(--fg);font-weight:600;font-size:13px}
 button{background:transparent;padding:4px 7px;margin-right:-6px;border:0;border-radius:5px;color:var(--accent)}
 #recent{padding-bottom:10px}
-#recent li,#issues li,#log li{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 12px;
+#recent li{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 12px;
   align-items:baseline;font-size:13px;padding:3px 0}
 #recent li:not(.failed):not(:first-child){color:var(--dim)}
-#issues,#log{border-top:1px solid var(--line);font-size:13px}
-aside summary{padding:10px var(--pad)}
-aside summary small{margin-left:auto}
-aside summary small,#log summary{white-space:nowrap}
-aside ol{max-height:220px;overflow:auto;padding:0 var(--pad) 9px}
-aside p{font-size:12px;color:var(--dim);padding:0 var(--pad) 9px}
-aside li small{display:block;margin:2px 0}
-#issues svg{width:16px;height:16px;flex:none}
-#log summary{color:var(--dim)}
 #note{font-size:13px;color:var(--dim)}
 @media(max-width:410px){
   #card{--pad:12px}
@@ -78,7 +69,7 @@ aside li small{display:block;margin:2px 0}
   .state{order:1;width:100%;padding-left:24px}
   header{gap:5px 8px}
 }
-@media(max-width:300px){#fresh{display:none}#card{--pad:9px}aside summary{flex-wrap:wrap}}
+@media(max-width:300px){#fresh{display:none}#card{--pad:9px}}
 </style>
 <div id="note" role="status">正在读取进度…</div>
 <details id="card" open hidden>
@@ -94,16 +85,6 @@ aside li small{display:block;margin:2px 0}
   <header><h2>最近活动</h2><span id="round"></span><span id="fresh"></span><button type="button">刷新</button></header>
   <ol id="recent"></ol>
  </section>
- <aside>
-  <details id="issues" hidden>
-   <summary><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.6 3a1.6 1.6 0 0 1 2.8 0l7 12a1.6 1.6 0 0 1-1.4 2.4H3a1.6 1.6 0 0 1-1.4-2.4zM10 7v4m0 3v.2"/></svg><span></span><small>查看详情</small></summary>
-   <ol></ol><p></p>
-  </details>
-  <details id="log">
-   <summary>原始工具日志<small></small></summary>
-   <p></p><ol></ol>
-  </details>
- </aside>
 </details>
 <script>/* bundle */</script>
 </html>

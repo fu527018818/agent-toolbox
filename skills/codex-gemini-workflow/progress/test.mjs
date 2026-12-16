@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { exerciseWidget } from './test-widget.mjs';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createProgress, progressDirectory, readProgress } from '../scripts/progress.mjs';
 import { activityData, eventStream } from '../scripts/events.mjs';
@@ -64,8 +65,8 @@ test('operations, plan changes and outcomes use fixed labels without copying arg
   assert.match(tool(1, 'grep_search', { Query: 'defaultPRIVATE', SearchPath: 'src/Line.ts' },
     { output: { match_count: 0, text: 'PRIVATE' } }), /Line.ts.*默认值.*没有匹配/);
   assert.match(tool(2, 'find_by_name', { query: 'PRIVATE' }, { match_count: 4 }), /查找文件.*4 处匹配/);
-  assert.match(tool(3, 'run_command', { CommandLine: 'node --test PRIVATE' }), /未报告退出码/);
-  assert.match(tool(4, 'run_command', { CommandLine: 'npm run typecheck' }, { exit_code: 0 }), /类型检查.*退出码 0/);
+  assert.equal(tool(3, 'run_command', { CommandLine: 'node --test PRIVATE' }), '已运行 Node.js 测试');
+  assert.equal(tool(4, 'run_command', { CommandLine: 'npm run typecheck' }, { exit_code: 0 }), '已运行类型检查');
   assert.match(tool(5, 'run_command', { CommandLine: 'rg PRIVATE' }, { exit_code: 1 }), /没有匹配结果/);
   const parameters = { steps: [
     { step: '排查 PRIVATE', status: 'completed' }, { step: '编写回归测试 PRIVATE', status: 'in_progress' },
@@ -149,6 +150,29 @@ test('issues survive log eviction and recover only on a later identical call in 
   assert.doesNotMatch(JSON.stringify(view), /PRIVATE|other\/|src\//);
 });
 
+test('diagnostic calls do not displace useful activity or leave a failed operation running', t => {
+  const dir = temp(t), card = createProgress('t', process.cwd(), dir);
+  const emit = eventStream(randomUUID(), event => card.update(event));
+  emit('workflow_started', 'workflow', 0, { mode: 'delegate', action: 'execute' });
+  emit('stage_started', 'execute', 1, {}, 'gemini');
+  const activity = data => emit('activity', 'execute', 1, data, 'gemini');
+  activity({ step: 1, tool: 'edit', file: 'palette.ts', status: 'completed' });
+  for (let step = 2; step < 16; step++) activity({ step, tool: 'command', status: 'completed' });
+  activity({ step: 16, tool: 'search', matches: 0, status: 'completed' });
+  activity({ step: 17, tool: 'read', file: 'AGENTS.md', status: 'in_progress' });
+  activity({ step: 17, tool: 'read', file: 'AGENTS.md', status: 'failed', cause: 'missing' });
+  emit('checks_completed', 'checks', 1, { files: 1, checks: 2, failed: 1 }, 'gemini');
+  card.update({ type: 'needs_review', source: 'workflow', round: 1, data: {} },
+    { status: 'needs_review', stage: 'execute', changedFiles: ['palette.ts'] });
+  const view = readProgress(card.id, dir);
+  assert.deepEqual(view.recent.map(row => row.label), ['结果', '检查', '编辑', '开始']);
+  assert.match(view.recent[1].text, /1 项失败/);
+  assert.match(view.recent[2].text, /palette.ts/);
+  assert.match(view.notice, /等待 Codex 复核/);
+  assert.equal(view.log[0].failed, true);
+  assert.equal(view.issues[0].reason, '找不到文件或目录');
+});
+
 test('rework resets later steps and a user decision is distinct from a tool failure', async t => {
   const dir = temp(t), card = createProgress('t', process.cwd(), dir);
   const emit = eventStream(randomUUID(), event => card.update(event));
@@ -221,15 +245,17 @@ test('registered stdio tools read only their task, expose an inline resource and
   const { tools } = await client.listTools();
   assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
   assert.deepEqual(tools.map(t => t.name).sort(), ['get_progress', 'show_progress']);
-  const uri = tools.find(t => t.name === 'show_progress')._meta.ui.resourceUri;
+  const show = tools.find(t => t.name === 'show_progress');
+  assert.equal(show.outputSchema, undefined);
+  const uri = show._meta.ui.resourceUri;
   assert.deepEqual(tools.find(t => t.name === 'get_progress')._meta.ui.visibility, ['app']);
   const { contents: [widget] } = await client.readResource({ uri });
   assert.equal(widget.mimeType, 'text/html;profile=mcp-app');
   assert.match(widget.text, /ui\/initialize/);
   assert.match(widget.text, /get_progress/);
   assert.match(widget.text, /<details id="card" open hidden>/);
-  assert.match(widget.text, /<details id="log">/);
-  assert.match(widget.text, /<details id="issues" hidden>/);
+  assert.equal(widget.text.match(/<details\b/g)?.length, 1);
+  assert.doesNotMatch(widget.text, /#issues|#log|原始工具日志|工具异常|次调用|暂无可用的工具记录/);
   assert.doesNotMatch(widget.text, /<script[^>]+src=|模拟任务/);
   const cards = ['analyze', 'review'].map(action => {
     const card = createProgress('t', process.cwd(), data);
@@ -238,9 +264,33 @@ test('registered stdio tools read only their task, expose an inline resource and
   });
   const get = (id, name = 'get_progress') => client.callTool({ name, arguments: { id } });
   const first = await get(cards[0].id, 'show_progress');
-  assert.equal(first.structuredContent.name, '只读分析');
-  assert.deepEqual(first.structuredContent.steps.map(item => item.key), ['baseline', 'execute', 'inspect']);
+  assert.deepEqual(first.content, [{ type: 'text', text: 'Gemini 进度卡片已创建。' }]);
+  assert.equal(first.structuredContent, undefined);
+  assert.deepEqual(first._meta, { progressId: cards[0].id });
+  const initial = await get(first._meta.progressId);
+  assert.deepEqual(initial.content, []);
+  assert.equal(initial.structuredContent.name, '只读分析');
+  await exerciseWidget(widget.text, first, initial.structuredContent);
+  assert.deepEqual(initial.structuredContent.steps.map(item => item.key), ['baseline', 'execute', 'inspect']);
   assert.equal((await get(cards[1].id)).structuredContent.name, '代码点评');
+  // A previous server could provide counters without any corresponding tool records.
+  const old = readProgress(cards[1].id, data);
+  delete old.log;
+  delete old.issues;
+  old.calls = 9;
+  old.failures = 2;
+  old.steps[1].active = '运行终端命令';
+  old.recent = [
+    { at: 4, label: '阅读', text: '读取 AGENTS.md失败，找不到文件或目录', failed: true },
+    { at: 3, label: '命令', text: '已运行终端命令，未报告退出码', failed: false },
+    { at: 2, label: '检查', text: '报告 2 项检查，1 项失败', failed: true },
+    { at: 1, label: '编辑', text: '已修改 palette.ts', failed: false }
+  ];
+  fs.writeFileSync(path.join(data, old.id + '.json'), JSON.stringify(old));
+  const legacy = (await get(old.id)).structuredContent;
+  assert.deepEqual(legacy.recent.map(row => row.label), ['检查', '编辑']);
+  assert.equal(legacy.steps[1].active, undefined);
+  assert.equal('calls' in legacy || 'failures' in legacy, false);
   const flow = createProgress('t', process.cwd(), data);
   const emit = eventStream(randomUUID(), event => flow.update(event));
   emit('workflow_started', 'workflow', 0, { mode: 'collaborate', action: 'execute' });
@@ -256,14 +306,19 @@ test('registered stdio tools read only their task, expose an inline resource and
   emit('stage_started', 'verify', 1);
   flow.update({ source: 'workflow', type: 'ready_for_acceptance', round: 1, data: {} },
     { status: 'ready_for_acceptance', changedFiles: ['PRIVATE'] });
-  const paused = (await get(flow.id)).structuredContent;
+  const opened = await get(flow.id, 'show_progress');
+  assert.deepEqual(opened.content, first.content);
+  assert.equal(opened.structuredContent, undefined);
+  assert.deepEqual(opened._meta, { progressId: flow.id });
+  assert.equal(JSON.stringify(opened).length, JSON.stringify(first).length);
+  const paused = (await get(opened._meta.progressId)).structuredContent;
   assert.equal(paused.status, 'ready_for_acceptance');
-  assert.equal(paused.calls, 2);
-  assert.equal(paused.log.length, 2);
+  for (const key of ['calls', 'failures', 'log', 'issues']) assert.ok(!(key in paused));
+  assert.equal(readProgress(flow.id, data).log.length, 2);
   assert.equal(paused.steps.at(-1).state, 'waiting');
   assert.match(paused.notice, /无需你操作/);
   assert.equal(paused.recent.filter(row => row.label === '编辑').length, 1);
-  assert.equal(paused.recent.filter(row => row.label === '命令').length, 1);
+  assert.equal(paused.recent.some(row => row.label === '命令'), false);
   assert.ok(paused.recent.some(row => row.text === '核对验收条件'));
   flow.update({ type: 'cancelled', source: 'workflow', round: 1, data: { files: null } },
     { status: 'cancelled', changedFiles: [] });
@@ -275,5 +330,9 @@ test('registered stdio tools read only their task, expose an inline resource and
   const file = path.join(data, cards[0].id + '.json');
   fs.utimesSync(file, new Date(0), new Date(0));
   assert.equal((await get(cards[0].id)).isError, true);
+  const expired = await get(cards[0].id, 'show_progress');
+  assert.equal(expired.isError, true);
+  assert.equal(expired.structuredContent, undefined);
+  assert.equal(expired._meta, undefined);
   assert.equal((await get('../')).isError, true);
 });

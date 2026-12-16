@@ -84,8 +84,3 @@ export function terminalType({ status, reason }) {
   if (status === 'blocked' && reason === 'decision_required') return 'decision_required';
   return status === 'accepted' ? 'completed' : status;
 }
-
-export function important({ type, stage }) {
-  if (type === 'stage_started') return ['execute', 'plan', 'review'].includes(stage);
-  return ['checks_completed', 'rework_required'].includes(type);
-}

@@ -43,9 +43,11 @@ function sameStep(item, row) {
   return row.step != null && item.round === row.round && item.owner === row.owner && item.step === row.step;
 }
 
-function prepend(list, row, limit) {
+function prepend(list, row, limit, visible = true) {
   const index = list.findIndex(item => sameStep(item, row));
   if (index >= 0) list.splice(index, 1);
+  // A diagnostic-only result also retires its earlier "in progress" activity.
+  if (!visible) return;
   list.unshift(row);
   list.length = Math.min(list.length, limit);
 }
@@ -109,14 +111,16 @@ export function createProgress(thread, root, directory = progressDirectory()) {
   function record(label, text, event, failed = false) {
     const { round, source, data } = event;
     const row = { at: view.elapsed, owner: owners[source], label, text, round, step: data.step, failed };
-    prepend(view.recent, row, 12);
+    prepend(view.recent, row, 12, Boolean(text));
     view.activity = view.updated;
     return row;
   }
   function toolEvent(event, current) {
     const { data } = event;
     const { action, text, detail, issue } = describeTool(data);
-    const row = record(tools[data.tool], text, event, Boolean(issue));
+    const generic = !data.operation && ['other', 'mcp_tool_call', 'command', 'command_execution'].includes(data.tool);
+    const visible = !issue && !generic && data.matches !== 0 && (data.tool !== 'steps' || detail);
+    const row = record(tools[data.tool], visible ? text : undefined, event, Boolean(issue));
     prepend(view.log, { ...row, status: data.status, exitCode: data.exitCode, text: action }, 12);
     if (issue) {
       prepend(view.issues, { at: row.at, owner: row.owner, round: row.round, step: row.step, ...issue, recovered: false }, 8);
@@ -131,7 +135,7 @@ export function createProgress(thread, root, directory = progressDirectory()) {
         current.detail = detail;
         current.plan = data.plan?.map(({ state, title, operation }) => ({ state, title: title ?? operations[operation] }));
       }
-      if (data.status === 'in_progress') current.active = action;
+      if (visible && data.status === 'in_progress') current.active = action;
       else if (current.active === action) delete current.active;
     }
   }
