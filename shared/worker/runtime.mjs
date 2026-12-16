@@ -27,9 +27,12 @@ export async function runWorker(adapter, options = {}, env = process.env, { spaw
   const built = adapter.build(options, proxyEnv, { proxyResolved: true });
   const proxy = built.proxy ?? resolvedProxy;
   const invocation = { ...built, proxy, env: built.env ?? proxyEnv };
-  const { command, args, cwd, mode, effort, readOnly, persist, settings, stdinPrompt } = invocation;
+  const { command, args, cwd, mode, model, effort, serviceTier, readOnly, persist, settings, stdinPrompt } = invocation;
   if (options.dryRun) {
-    return { ok: true, dryRun: true, mode, effort,
+    return { ok: true, dryRun: true, mode,
+      ...(model !== undefined ? { model } : {}),
+      effort,
+      ...(serviceTier !== undefined ? { serviceTier } : {}),
       ...(proxy ? { proxy } : {}),
       readOnly, cwd, command, args,
       ...(persist !== undefined ? { persisted: persist } : {}),

@@ -5,14 +5,61 @@ import { spawnSync } from 'node:child_process';
 import { parseTranscript } from '../../../shared/worker/result.mjs';
 import { normalizeRequest } from '../../../shared/worker/request.mjs';
 import { buildPrompt, buildWorkerPreamble } from '../../../shared/worker/prompt.mjs';
+import {
+  discoverWindowsSystemProxy,
+  parseWindowsProxyServer,
+  withWindowsSystemProxy
+} from '../../../shared/worker/windows-proxy.mjs';
+
+export {
+  discoverWindowsSystemProxy,
+  parseWindowsProxyServer,
+  withWindowsSystemProxy
+};
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']);
 const MODEL_CAPACITY_RE = /selected model is at capacity\b/i;
 const BLOCKED_RECURSIVE_SKILLS = ['codex-worker', 'codex-gemini-workflow', 'claude-consult', 'claude-web'];
 const BLOCKED_SKILLS_CONFIG = `skills.config=[${BLOCKED_RECURSIVE_SKILLS.map((name) => `{name="${name}",enabled=false}`).join(',')}]`;
 
+export function buildWindowsDeveloperGuidance() {
+  return [
+    'Windows shell & search rules:',
+    '- Match command syntax to the shell you invoke: never pass PowerShell cmdlets or variables (`Get-Content`, `Get-ChildItem`, `$x=...`) to `cmd.exe /c`. On `exit 255` or `not recognized`, switch shells instead of repeating the same shell.',
+    '- Prefer `rg` or `git grep` for code search. Never run unguarded recursive directory scans from a repository root or into `node_modules`, `target`, `.git`, `dist`, or `build`.'
+  ].join('\n');
+}
+
 export function resolveCodexHome(env = process.env) {
   return env.CODEX_HOME || path.join(os.homedir(), '.codex');
+}
+
+export function discoverDefaultModel(codexHome) {
+  const configPath = path.join(codexHome, 'config.toml');
+  if (!fs.existsSync(configPath)) return null;
+  const raw = fs.readFileSync(configPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) break;
+    const match = trimmed.match(/^model\s*=\s*["']([^"']+)["']/);
+    if (match) return match[1].trim() || null;
+  }
+  return null;
+}
+
+export function discoverDefaultEffort(codexHome) {
+  const configPath = path.join(codexHome, 'config.toml');
+  if (!fs.existsSync(configPath)) return null;
+  const raw = fs.readFileSync(configPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) break;
+    const match = trimmed.match(/^model_reasoning_effort\s*=\s*["']([^"']+)["']/);
+    if (match) return match[1].trim() || null;
+  }
+  return null;
 }
 
 function findWindowsDesktopCodex(windowsAppsDir, { queryAppx = true, env = process.env } = {}) {
@@ -60,6 +107,69 @@ export function resolveCodexBin(env = process.env, {
     if (probe.status === 0) return 'codex';
   }
   return findWindowsDesktopCodex(windowsAppsDir, { queryAppx, env }) || 'codex';
+}
+
+function resolveCandidateRgDir(candidatePath) {
+  if (!candidatePath) return null;
+  try {
+    const resolved = path.resolve(candidatePath);
+    if (!fs.existsSync(resolved)) return null;
+    const stat = fs.statSync(resolved);
+    if (stat.isFile()) {
+      return path.basename(resolved).toLowerCase() === 'rg.exe' ? path.dirname(resolved) : null;
+    }
+    if (stat.isDirectory() && fs.existsSync(path.join(resolved, 'rg.exe'))) {
+      return resolved;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function withRipgrepOnPath(env = process.env, codexBin = null, {
+  platform = process.platform,
+  checkPath = true
+} = {}) {
+  if (platform !== 'win32') return env;
+  if (checkPath) {
+    const probe = spawnSync('where.exe', ['rg'], { env, windowsHide: true, stdio: 'ignore' });
+    if (probe.status === 0) return env;
+  }
+
+  const candidates = [];
+  if (env.CODEX_WORKER_RG) candidates.push(env.CODEX_WORKER_RG);
+  if (env.RIPGREP_PATH) candidates.push(env.RIPGREP_PATH);
+  if (codexBin && path.isAbsolute(codexBin)) {
+    candidates.push(path.join(path.dirname(codexBin), 'rg.exe'));
+  }
+  const userProfile = env.USERPROFILE || os.homedir();
+  const localAppData = env.LOCALAPPDATA;
+  if (userProfile) {
+    candidates.push(path.join(userProfile, '.local', 'bin', 'rg.exe'));
+    candidates.push(path.join(userProfile, '.cargo', 'bin', 'rg.exe'));
+  }
+  if (localAppData) {
+    candidates.push(path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'rg.exe'));
+  }
+
+  let rgDir = null;
+  for (const candidate of candidates) {
+    rgDir = resolveCandidateRgDir(candidate);
+    if (rgDir) break;
+  }
+  if (!rgDir) return env;
+
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') || 'PATH';
+  const currentPath = String(env[pathKey] || '');
+  const parts = currentPath.split(';').map((part) => part.trim()).filter(Boolean);
+  const normalizedTarget = rgDir.toLowerCase();
+  if (parts.some((part) => part.toLowerCase() === normalizedTarget)) return env;
+
+  return {
+    ...env,
+    [pathKey]: currentPath ? `${currentPath};${rgDir}` : rgDir
+  };
 }
 
 export function readExistingDeveloperInstructions(codexHome) {
@@ -140,17 +250,26 @@ export function discoverConfigSuppressions(codexHome, { keepPlugins = false, kee
   return overrides;
 }
 
-export function buildCodexInvocation(options = {}, env = process.env) {
-  const { mode, cwd, effort, keepSkills, rawPrompt, readOnly, review, sessionId, capacityThreshold } =
-    normalizeRequest(options, 'codex', EFFORTS, 'max');
+export function buildCodexInvocation(options = {}, env = process.env, { proxyResolved = false } = {}) {
+  const { mode, cwd, effort: explicitEffort, keepSkills, rawPrompt, readOnly, review, sessionId, capacityThreshold } =
+    normalizeRequest(options, 'codex', EFFORTS, null, { inheritEffort: true });
   const persist = mode === 'resume' ? true : Boolean(options.persist);
   const codexHome = resolveCodexHome(env);
+  const explicitModel = typeof options.model === 'string' && options.model.trim() ? options.model.trim() : null;
+  const model = explicitModel || discoverDefaultModel(codexHome);
+  const effort = explicitEffort || discoverDefaultEffort(codexHome);
+  const serviceTier = options.serviceTier === undefined
+    ? null
+    : (options.serviceTier === null ? null : String(options.serviceTier));
+  const platform = options.platform || process.platform;
   const existingDeveloperInstructions = readExistingDeveloperInstructions(codexHome);
   const reviewPromptText = mode === 'review' ? String(options.prompt ?? '').trim() : '';
   const inlineReviewFocus = reviewPromptText ? `Review focus:\n${reviewPromptText}` : '';
   const preamble = rawPrompt ? '' : buildWorkerPreamble(keepSkills);
+  const windowsGuidance = !rawPrompt && platform === 'win32' ? buildWindowsDeveloperGuidance() : '';
   const mergedDeveloperInstructions = [
     existingDeveloperInstructions,
+    windowsGuidance,
     preamble,
     inlineReviewFocus
   ].filter(Boolean).join('\n\n');
@@ -174,8 +293,13 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args.push('-c', 'suppress_unstable_features_warning=true');
   }
   args.push('-c', 'notify=[]');
-  args.push('-c', `model_reasoning_effort="${effort}"`);
-  if (preamble || inlineReviewFocus) {
+  if (explicitEffort) {
+    args.push('-c', `model_reasoning_effort="${explicitEffort}"`);
+  }
+  if (serviceTier) {
+    args.push('-c', `service_tier="${serviceTier}"`);
+  }
+  if (preamble || windowsGuidance || inlineReviewFocus) {
     args.push('-c', `developer_instructions=${JSON.stringify(mergedDeveloperInstructions)}`);
   }
 
@@ -186,8 +310,8 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args.push('-c', expr);
   }
 
-  if (options.model) {
-    args.push('-m', String(options.model));
+  if (explicitModel) {
+    args.push('-m', explicitModel);
   }
 
   const sandbox = readOnly ? 'read-only' : 'workspace-write';
@@ -222,12 +346,22 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   if (sessionId) args.push(sessionId);
   if (stdinPrompt !== null) args.push('-');
 
+  const command = resolveCodexBin(env, { platform });
+  const { env: proxyEnv, proxy } = proxyResolved
+    ? { env, proxy: undefined }
+    : withWindowsSystemProxy(env, { enabled: options.useSystemProxy !== false, platform });
+  const workerEnv = withRipgrepOnPath(proxyEnv, command, { platform });
+
   return {
-    command: resolveCodexBin(env),
+    command,
     args,
     cwd,
     mode,
+    model,
     effort,
+    serviceTier,
+    ...(proxy !== undefined ? { proxy } : {}),
+    env: workerEnv,
     persist,
     readOnly, sessionId, capacityThreshold,
     stdinPrompt
