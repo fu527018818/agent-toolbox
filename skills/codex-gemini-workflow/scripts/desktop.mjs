@@ -2,8 +2,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { expectsCleanExit, terminalStatuses, terminalType } from './events.mjs';
 import { createProgress } from './progress.mjs';
+import { serveTerminal } from './terminal.mjs';
+export { connect } from './terminal.mjs';
 export { snapshot, workspace } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
@@ -67,29 +70,19 @@ export function observe(child, card) {
 
   function deliver(event) {
     if (pending) {
-      const waiter = pending;
+      const resolveEvent = pending;
       pending = undefined;
-      clearTimeout(waiter.timer);
-      waiter.resolve(event);
+      resolveEvent(event);
     } else {
       queue.push(event);
     }
   }
 
-  function waitForEvent({ timeoutMs } = {}) {
+  function waitForEvent() {
     if (queue.length) return Promise.resolve(queue.shift());
     if (closed) return Promise.resolve(null);
     if (pending) throw new Error('Only one event wait can be active.');
-    if (timeoutMs != null && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)) {
-      throw new Error('Invalid timeoutMs.');
-    }
-    return new Promise(resolve => {
-      const timer = timeoutMs == null ? undefined : setTimeout(() => {
-        pending = undefined;
-        resolve({ type: 'wait_timeout' });
-      }, timeoutMs);
-      pending = { resolve, timer };
-    });
+    return new Promise(resolveEvent => { pending = resolveEvent; });
   }
 
   const lines = createInterface({ input: child.stderr });
@@ -188,4 +181,9 @@ export function observe(child, card) {
       else child.kill();
     }
   };
+}
+
+if (globalThis.process?.argv && isMainEntry(import.meta.url)) {
+  if (process.argv.length !== 3 || process.argv[2] !== '--terminal') throw new Error('Use desktop.mjs --terminal.');
+  await serveTerminal(launch, summary);
 }

@@ -43,7 +43,7 @@ description: >-
 ## 启动和等待
 
 1. 核实 AGENTS.md 和授权。写入前保存 Git 基线、允许和排除路径，保护已有修改和索引。
-2. [按事件等待](references/usage.md#按事件等待)。仅初次启动时读取一次 `await run.waitForEvent()`。首个事件含 `cardId` 且工具可用时，调用一次 `mcp__gemini_progress__show_progress`，传 `{ id: cardId }`，只回传确认文本。后续在同一 REPL 直接等待 `const { result } = await run.finished`，仅输出 `workflow.summary(result)`。完整结果和凭据留在本地。不要轮询、打印阶段事件、输出整份结果或调用 `get_progress`。
+2. 首轮、续接和签收均按[原生终端启动与收取结果](references/usage.md#原生终端启动与收取结果)执行。用 `exec_command` 启动 `desktop.mjs --terminal`，Node REPL 只交接一次当前回合和任务。用 `write_stdin` 收取原终端的结果，禁止在 REPL 内长等或重发请求。首次启动含 `cardId` 时只展示一次卡片。只输出终态摘要，完整结果和凭据留在本地。不要轮询进度、打印阶段事件或调用 `get_progress`。
 3. [续接](references/usage.md#续接和验收)沿用原任务、基线、累计决策、模式、权限、强度和会话。目标、模式或授权改变时核实现场后另开任务。
 4. 协作返回 `ready_for_acceptance` 后独立复验，通过后[签收一次](references/usage.md#完成或取消暂停)。仅 `accepted` 表示已签收。
 5. 撤销授权立即[取消](references/usage.md#停止与取消)。结果不明时保留现场。禁止猜测会话、自动重放、换模型、重置轮次、提交或推送。

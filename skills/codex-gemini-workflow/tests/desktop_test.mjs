@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { workerRequest } from '../scripts/gemini.mjs';
 import { finished } from 'node:stream/promises';
 import { alive, until } from '../../../tests/windows-worker-fixture.mjs';
-import { snapshot, launch, workspace } from '../scripts/desktop.mjs';
+import { connect, snapshot, launch, workspace } from '../scripts/desktop.mjs';
 import { progressDirectory, readProgress } from '../scripts/progress.mjs';
 import { report } from '../scripts/retrieval-report.mjs';
 import { retrievalDirectory } from '../scripts/retrieval.mjs';
@@ -94,6 +94,138 @@ function fixture(t) {
   const progress = run => readProgress(run.cardId, directory);
   return { cwd, thread, start, begin, records, task, progress, get stats() { return stats; }, env: { ...process.env, ...env } };
 }
+
+async function terminal(t, fx, extra = {}) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/desktop.mjs', import.meta.url)), '--terminal'], {
+    cwd: fx.cwd, env: { ...fx.env, ...extra }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) child.kill();
+    await closed;
+  });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
+  child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+  await until(() => stdout.includes('\n') || child.exitCode !== null);
+  assert.equal(child.exitCode, null, stderr);
+  const { id } = JSON.parse(stdout);
+  const meta = { 'x-codex-turn-metadata': { thread_id: fx.thread, turn_id: randomUUID() } };
+  const open = (task, options) => connect(meta, id, task, options);
+  async function finish(code) {
+    assert.equal((await closed)[0], code, stderr);
+    assert.doesNotMatch(stdout + stderr, /task-private|private tool|mock-private|checkpoint|sessionId|continuation|metrics/);
+    return stdout.trim().split('\n').slice(1).map(JSON.parse);
+  }
+  return { open, finish, meta, id, child };
+}
+
+test('native terminal transfers private results and accepts once without opening another card', windows, async t => {
+  const fx = fixture(t);
+  const task = { ...fx.task, goal: 'task-private' };
+  const first = await terminal(t, fx, { SESSION: 'mock-private' });
+  const run = await first.open(task);
+  const [started, view] = await first.finish(0);
+  assert.equal(started.type, 'workflow_started');
+  assert.ok(started.cardId);
+  assert.equal(view.status, 'ready_for_acceptance');
+  assert.equal(view.canContinue, true);
+  const { result } = await run.finished;
+  assert.equal(result.sessionId, 'mock-private');
+  assert.ok(result.pause.checkpoint);
+  const second = await terminal(t, fx, { NO_MODELS: '1' });
+  const sign = await second.open({ ...task, resume: { ...result.pause, ...evidence } });
+  assert.deepEqual(await second.finish(0), [{ type: 'workflow_started' }, { status: 'accepted' }]);
+  assert.equal((await sign.finished).result.status, 'accepted');
+  assert.equal(fx.records().filter(row => row.kind === 'input').length, 1);
+});
+
+test('lost desktop pipe leaves the native task alive, reconnects once and can cancel the same tree', windows, async t => {
+  const fx = fixture(t);
+  const host = await terminal(t, fx, { FAULT: 'busy', DESCENDANT: '1' });
+  await assert.rejects(connect({}, host.id, fx.task), /metadata/);
+  await assert.rejects(connect({ 'x-codex-turn-metadata': {
+    thread_id: randomUUID(), turn_id: randomUUID()
+  } }, host.id, fx.task));
+  const run = await host.open(fx.task);
+  await until(() => fx.records().length > 0);
+  const [input] = fx.records();
+  run.disconnect();
+  await assert.rejects(run.finished, /pipe closed/);
+  await assert.rejects(host.open(fx.task));
+  assert.ok(alive(input.agy));
+  const joined = await host.open();
+  assert.deepEqual(joined.task, fx.task);
+  joined.cancel();
+  const { result } = await joined.finished;
+  assert.equal(result.status, 'cancelled');
+  assert.equal(result.pause, undefined);
+  const [start, final] = await host.finish(1);
+  assert.ok(start.cardId);
+  assert.equal(final.status, 'cancelled');
+  assert.equal(fx.records().length, 1);
+  await reaped(fx.records());
+});
+
+test('terminal delivers a decision without a card and no result credentials reach stdout', windows, async t => {
+  const fx = fixture(t);
+  const host = await terminal(t, fx, { FAULT: 'plan' });
+  const run = await host.open(fx.task, { card: false });
+  const [started, view] = await host.finish(1);
+  assert.deepEqual(started, { type: 'workflow_started' });
+  assert.equal(view.reason, 'decision_required');
+  assert.ok(view.unresolved.length);
+  assert.ok((await run.finished).result.continuation.checkpoint);
+  assert.deepEqual(fx.records(), []);
+});
+
+test('the native terminal keeps the original turn interrupt binding after a desktop reconnect', windows, async t => {
+  const fx = fixture(t);
+  const host = await terminal(t, fx, { FAULT: 'busy', DESCENDANT: '1' });
+  const run = await host.open(fx.task);
+  await until(() => fx.records().length > 0);
+  run.disconnect();
+  await assert.rejects(run.finished);
+  const joined = await connect({ 'x-codex-turn-metadata': {
+    thread_id: fx.thread, turn_id: randomUUID()
+  } }, host.id);
+  const stop = spawnSync(process.execPath, [hook], { cwd: fx.cwd, env: fx.env, windowsHide: true,
+    input: JSON.stringify({ hook_event_name: 'Interrupt', session_id: fx.thread,
+      turn_id: host.meta['x-codex-turn-metadata'].turn_id }) });
+  assert.equal(stop.status, 0);
+  assert.equal((await joined.finished).result.status, 'cancelled');
+  assert.equal((await host.finish(1)).at(-1).status, 'cancelled');
+  await reaped(fx.records());
+});
+
+test('closing the native terminal itself tears down its bound workflow and descendants', windows, async t => {
+  const fx = fixture(t);
+  const pidFile = path.join(fx.env.TMP, 'workflow.pid');
+  const host = await terminal(t, fx, { FAULT: 'busy', DESCENDANT: '1', WORKFLOW_PID_FILE: pidFile });
+  const run = await host.open(fx.task);
+  await until(() => fx.records().length > 0);
+  const workflow = Number(fs.readFileSync(pidFile, 'utf8'));
+  assert.ok(alive(workflow));
+  host.child.kill();
+  await assert.rejects(run.finished);
+  await until(() => !alive(workflow));
+  await reaped(fx.records());
+  assert.equal(fx.records().length, 1);
+});
+
+test('native terminal reports a lost private recipient without claiming a usable ticket', windows, async t => {
+  const fx = fixture(t);
+  const host = await terminal(t, fx, { CARD_TEST: '700' });
+  const run = await host.open(fx.task);
+  await until(() => fx.records().length > 0);
+  run.disconnect();
+  await assert.rejects(run.finished);
+  const [, view] = await host.finish(0);
+  assert.equal(view.status, 'ready_for_acceptance');
+  assert.equal(view.localResultLost, true);
+  assert.equal(view.canContinue, undefined);
+  assert.equal(fx.records().filter(row => row.kind === 'input').length, 1);
+});
 
 test('SDK and private AGY IPC share anonymous task-local comparisons through rework and acceptance', windows, async t => {
   const { cwd, task, begin, start, env, progress } = fixture(t);

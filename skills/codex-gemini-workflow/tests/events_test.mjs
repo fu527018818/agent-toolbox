@@ -57,26 +57,17 @@ test('only startup and process exit wake the desktop while the card receives eve
   released();
 });
 
-test('heartbeats only update snapshots, one timer per long wait, timeout continues the same run', async t => {
-  const timers = new Map();
-  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { timers.set(fn, ms); return fn; });
-  t.mock.method(globalThis, 'clearTimeout', id => timers.delete(id));
+test('heartbeats and stages never install a wait timer', async t => {
+  const timer = t.mock.method(globalThis, 'setTimeout');
   const { run, emit, close, sent, released } = fixture();
-  const waiting = run.waitForEvent({ timeoutMs: 240000 });
+  const waiting = run.waitForEvent();
   for (let i = 1; i <= 500; i++) emit('activity', 'execute', 1, { events: i }, 'gemini');
   assert.deepEqual(run.progress(), { status: 'running', stage: 'execute', round: 1 });
-  assert.deepEqual([...timers.values()], [240000]);
-  const timer = timers.keys().next().value;
-  timers.delete(timer);
-  timer();
-  assert.deepEqual(await waiting, { type: 'wait_timeout' });
-  const continued = run.waitForEvent({ timeoutMs: 150000 });
   emit('activity', 'review', 1, { tool: 'command_execution' }, 'codex-sdk');
   emit('completed', 'inspect', 1, { status: 'completed' });
-  assert.deepEqual([...timers.values()], [150000]);
+  assert.equal(timer.mock.callCount(), 0);
   close();
-  assert.equal((await continued).type, 'completed');
-  assert.equal(timers.size, 0);
+  assert.equal((await waiting).type, 'completed');
   assert.deepEqual(sent, []);
   assert.equal(await run.waitForEvent(), null);
   released();

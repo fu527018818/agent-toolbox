@@ -2,9 +2,9 @@
 
 安装和登录要求见 [README](../../../README.md#gemini-委托与协作)。桌面主会话按 [Skill](../SKILL.md#先判断用户意图) 选择模式和推理强度。以下为桌面请求，勿传内部 Worker 的 `readOnly`、`progress` 等字段。
 
-## 从 Node REPL 启动
+## 准备任务
 
-在持久 Node REPL 中从真实路径导入 `desktop.mjs`。下例使用默认技能目录。若设置了 `CODEX_HOME`，将 `home` 的输入换成当前技能清单中 `codex-gemini-workflow/SKILL.md` 所在目录。每次启动传当前 `nodeRepl.requestMeta`，由入口读取 App 的 `thread_id` 和 `turn_id`。
+在持久 Node REPL 中从真实路径导入 `desktop.mjs`。下例使用默认技能目录。若设置了 `CODEX_HOME`，将 `home` 的输入换成当前技能清单中 `codex-gemini-workflow/SKILL.md` 所在目录。每次启动传当前 `nodeRepl.requestMeta`，由入口读取 App 的 `thread_id` 和 `turn_id`。若当前 REPL 在升级前已加载旧入口，给导入地址加 `?terminal` 重新导入，保留现有任务句柄。
 
 ```js
 const fs = await import("node:fs")
@@ -61,30 +61,69 @@ const task = {
 
 工作流把附加仓库交给 AGY 的 `--add-dir` 和只读 SDK。沙箱以工作区为边界，文件级范围由规划检查、执行指令和写后 Git 核对共同约束。越界修改会阻止交付，保留现场。主项目的 `changedFiles` 用相对路径，附加项目用带正斜杠的绝对路径。续接、返工和签收均沿用首次任务的完整授权与基线。
 
-## 按事件等待
+## 原生终端启动与收取结果
 
-只启动一次。首次启动等到本地快照可用，再把简短的启动事件交给桌面端。若启动失败，直接按终态处理。
+每次派发都执行下面两段 `functions.exec`。在同一持久 REPL 里准备好上文的 `workflow`、`task`。示例中的 `slot`、`run` 和 `task` 分别是本次终端记录、REPL 句柄和请求变量。并行任务分别命名。不要把任务正文、凭据或回合标识放进命令行。
 
-```js
-const run = workflow.launch(nodeRepl.requestMeta, task)
-const first = await run.waitForEvent()
-if (first?.type === "workflow_started") nodeRepl.write(first)
-```
-
-只有 `first.cardId` 存在且工具可用时，调用一次 `mcp__gemini_progress__show_progress`，仅传 `{ "id": "<cardId>" }`。代码模式下只输出工具返回的 `content[0].text`。不要打印整个返回对象或元数据。自动返工、显式续接、取消和签收复用原卡片。缺少编号、工具不可用或卡片加载失败时，继续等同一个任务。可用第三参数 `{ card: false }` 关闭进度文件。
-
-随后在同一 REPL 一次长等待到结束或暂停。保留本地 `result` 供续接、复核和签收，仅把摘要写入模型上下文。
+第一段启动一个空的原生 Node 进程。它只接受一次任务，十分钟内没有收到任务会自行退出。短暂调用 Node REPL，将当前回合和请求通过 Windows 本地命名管道交给它。交接后任务运行不限时。
 
 ```js
-const { result } = await run.finished
-nodeRepl.write(workflow.summary(result))
+const slot = "gemini-main"
+const dir = await tools.mcp__node_repl__js({ title: "定位已加载的技能", code: "nodeRepl.write(home)" })
+if (dir.isError) throw new Error("请先在 REPL 中准备任务。")
+const host = await tools.exec_command({
+  shell: "C:\\Windows\\System32\\cmd.exe",
+  workdir: dir.content[0].text,
+  cmd: "node scripts\\desktop.mjs --terminal", yield_time_ms: 1000
+})
+if (!host.session_id) throw new Error("终端未启动，请检查入口和环境。")
+const { id } = JSON.parse(host.output)
+store(slot, { id, session_id: host.session_id })
+const handoff = await tools.mcp__node_repl__js({
+  title: "交接 Gemini 任务",
+  code: `const run = await workflow.connect(nodeRepl.requestMeta, ${JSON.stringify(id)}, task)`
+})
+if (handoff.isError) throw new Error("交接状态不明，核查原终端，禁止重发。")
+text("任务已交给原生终端。")
 ```
 
-- `run.waitForEvent()` 仅交付启动和进程退出后的终态各一次。续接的启动事件不含 `cardId`。心跳、工具活动、检查和自动返工只更新本地状态。默认无定时唤醒，显式指定 `timeoutMs` 才会返回 `wait_timeout`。等待 `run.finished` 时无需消费终态事件。
-- 为长任务设置足够的宿主等待时限，例如 `timeout_ms: 3600000`。工具让出执行时长等待原调用，保留同一 `run`。不要定时打印空消息或查询进度。宿主超时、REPL 重置或句柄丢失时先核实进程和工作区，禁止重发。若 Promise 被拒绝，检查进程和部分写入。
-- `run.progress()` 只返回当前状态、阶段和轮次，仅在需要确认状态时使用。摘要保留阻塞、问题、变更、检查和待验收证据。`canContinue` 表示本地保留了续接凭据。遇到 `moreDetails` 或需排查的异常，按需读取相关 `result.unresolved`、`result.worker` 字段，避免整份输出。
+第二段只收取原终端的输出。终端会话仍在时，`write_stdin` 用空输入继续接收。单次读取返回空值不会影响任务，也无需调用模型。首次启动时展开卡片一次。若外层让出执行，用 `functions.wait` 继续原 cell。
 
-以 `result.status` 为准。仅 `completed`、`ready_for_acceptance`、`accepted` 返回退出码 0。签收事件的 `type` 也是 `completed`。事件 `decision_required` 对应状态 `blocked` 和同名 `reason`。
+```js
+// @exec: {"yield_time_ms": 3600000}
+const { session_id } = load("gemini-main")
+let pending = "", started = false, result
+for (;;) {
+  const part = await tools.write_stdin({
+    session_id, chars: "", yield_time_ms: started ? 300000 : 5000, max_output_tokens: 64000
+  })
+  const lines = (pending + part.output).split("\n")
+  pending = lines.pop()
+  for (const line of lines) {
+    if (!line.trim()) continue
+    const event = JSON.parse(line)
+    if (event.type !== "workflow_started") { result = event; continue }
+    started = true
+    if (event.cardId && tools.mcp__gemini_progress__show_progress) {
+      try {
+        const card = await tools.mcp__gemini_progress__show_progress({ id: event.cardId })
+        text(card.isError ? "卡片不可用，任务继续。" : card.content[0].text)
+      } catch {
+        text("卡片不可用，任务继续。")
+      }
+      await yield_control()
+    }
+  }
+  if (!part.session_id) break
+}
+if (!result || pending.trim()) throw new Error("终端未交回完整结果，请核实现场。")
+text(result)
+```
+
+- 终端只展示启动信息和最终摘要。收到摘要且没有 `localResultLost` 后，在原 REPL 用 `const { result } = await run.finished` 读取本地结果供复核或续接。不要打印完整结果。摘要的 `moreDetails` 表示可按需查阅 `result.unresolved` 或 `result.worker`。`connect` 的第四参数 `{ card: false }` 可关闭进度文件。
+- **重连**。REPL 断开不会取消任务。若原终端仍在运行，重新导入模块，用 `load("gemini-main").id` 取回原编号，按第一段的短调用执行 `const run = await workflow.connect(nodeRepl.requestMeta, id)`，省略任务参数。用 `run.task` 取回原请求。保持原终端读取，禁止另开任务或再次传入请求。重连沿用首次派发的取消绑定。
+- **异常**。管道交接报错、终端丢失、结果不完整或 `localResultLost` 时核查原进程和工作区。原终端结束时若接收端已断开，完整结果和凭据无法取回，禁止猜测凭据、重发、签收或自动续跑。对话结束后不会自动唤醒 Codex。
+- 以 `result.status` 为准。仅 `completed`、`ready_for_acceptance`、`accepted` 返回退出码 0。决策请求对应 `blocked` 和 `reason: "decision_required"`。
 
 ## 进度卡片
 
@@ -102,19 +141,19 @@ Windows 上[安装或更新](../../../README.md#gemini-委托与协作)时，`no
 
 ## 协作中的进程复用
 
-SDK 审查时继续等原 `run`，自动返工复用同一 Worker 和 AGY。暂停或结束后进程释放，显式返工沿用会话和累计轮次。异常退出或结果不明时先核实现场，不启动替代进程。详见[进程生命周期](../../../docs/codex-gemini-workflow-plan.md#单次运行内复用-agy)。
+SDK 审查期间保留原终端会话，自动返工复用同一 Worker 和 AGY。暂停或结束后进程释放，显式返工沿用会话和累计轮次。异常退出或结果不明时先核实现场，不启动替代进程。详见[进程生命周期](../../../docs/codex-gemini-workflow-plan.md#单次运行内复用-agy)。
 
-卡片显示“等待 Gemini 退出”时，工作流已停止派发，正在等待进程退出和输出管道关闭。正常收尾不限时。此时可继续等原 `run`，或按用户要求[取消](#停止与取消)。只有收到最终结果后才能使用其中的验收或续接凭据。
+卡片显示“等待 Gemini 退出”时，工作流已停止派发，正在等待进程退出和输出管道关闭。正常收尾不限时。此时继续接收原终端的输出，或按用户要求[取消](#停止与取消)。只有收到最终结果后才能使用其中的验收或续接凭据。
 
 ## 停止与取消
 
-运行中撤销授权，调用 `run.cancel()` 并等待 `run.finished`。确认进程退出，检查已写文件。强制结束可能没有最终 JSON，结果不明时告知用户，禁止自动续跑或按进程名批量结束任务。已暂停时按下文消费凭据取消。
+运行中撤销授权，在原 REPL 调用 `run.cancel()`，通过原终端确认进程退出，检查已写文件。若管道已断，先按上文重连原任务。强制结束可能没有最终 JSON，结果不明时告知用户，禁止自动续跑或按进程名批量结束任务。已暂停时按下文消费凭据取消。
 
 Windows PowerShell 宿主按[共享中断配置](../../../README.md#windows-停止联动)检查命令和信任状态。临时会话需要可信的 [Interrupt Hook](../../claude-consult/hooks.example.json)，持久会话另有[中断检测](../../../docs/codex-gemini-workflow-plan.md#4-事件停止与验收)。
 
 ## 续接和验收
 
-保存原任务、基线、累计决策、每次结果和验收证据。每次只用最新凭据，在同一 App 线程传当前回合元数据。以下示例互相独立，每个检查点只消费一次。
+保存原任务、基线、累计决策、每次结果和验收证据。每次只用最新凭据，在同一 App 线程传当前回合元数据。以下示例互相独立，每个检查点只消费一次。每个示例仅构造请求。按[原生终端启动与收取结果](#原生终端启动与收取结果)派发一次，将 `connect` 的第三个参数替换成对应的 `followup`、`repair`、`decided` 或 `closed`，保留原始 `task`。
 
 ### 检索统计
 
@@ -136,7 +175,7 @@ node scripts\retrieval-report.mjs --workflow-id 00000000-0000-4000-8000-00000000
 | 版本变化后重读 | 同一文件和读取范围再次出现，文件版本标记与上次不同。版本标记来自文件元数据，文件时间变化也可能触发。 |
 | 独立审查 | SDK 审查阶段的检索单独统计，不混入首轮指标。 |
 
-默认仅采集协作开发。启动时可传第三参数 `{ retrieval: false }` 关闭本次采集，或给工作流进程设置环境变量 `GEMINI_RETRIEVAL_STATS=0`。如需整个任务关闭，续接时沿用该配置。关闭后不补采以前的记录。文件位于当前用户系统临时目录的 `gemini-retrieval-*` 子目录，超过 30 天不参与查询，在后续写入时清理。统计不可用不阻止执行。
+默认仅采集协作开发。启动时可给 `connect` 传第四参数 `{ retrieval: false }` 关闭本次采集，或给工作流进程设置环境变量 `GEMINI_RETRIEVAL_STATS=0`。如需整个任务关闭，续接时沿用该配置。关闭后不补采以前的记录。文件位于当前用户系统临时目录的 `gemini-retrieval-*` 子目录，超过 30 天不参与查询，在后续写入时清理。统计不可用不阻止执行。
 
 支持常见单文件读取、明确的行范围、简单的 `rg`、`grep` 和原生检索。未确认退出码的命令、复合命令和不支持的参数不判为重复。目录搜索只采用前后既有 Git 检查一致且未观察到写入风险的区间。不同工具的默认参数不确定时不合并。统计不会额外查询 Git、读取文件内容或调用模型。
 
@@ -159,11 +198,9 @@ node scripts\retrieval-report.mjs --workflow-id 00000000-0000-4000-8000-00000000
 `completed` 表示 Gemini 报告完成且程序检查通过。注明来源，转达 `message` 和 `checks`，无需签收。`blocked/decision_required` 原样转达 `questions`。`needs_review` 转达异常和拒绝项，核实能否继续。有 `continuation` 且用户明确追问或回复时才派发一次。
 
 ```js
-const followup = workflow.launch(nodeRepl.requestMeta, {
+const followup = {
   ...task, action: "resume", resume: { ...result.continuation, message: userReply }
-})
-const { result: reply } = await followup.finished
-nodeRepl.write(workflow.summary(reply))
+}
 ```
 
 `userReply` 用用户原话。顶层 `action: "resume"` 继承原操作和模式。撤销时将 `message` 换成 `action: "cancel"`。委托不接受协作决策或验收指令。
@@ -191,9 +228,9 @@ const feedback = [{
   location: "src/parser.ts:41", problem: "parse('a=&a=2') 丢掉首个空值",
   expected: "按顺序返回空字符串和 2", verify: "补充该输入并复跑解析器测试"
 }]
-const repair = workflow.launch(nodeRepl.requestMeta, {
+const repair = {
   ...task, resume: { ...result.continuation, feedback }
-})
+}
 ```
 
 ### 解决技术决策
@@ -202,24 +239,22 @@ const repair = workflow.launch(nodeRepl.requestMeta, {
 
 ```js
 const decisions = ["保留原有公开签名，空值仍作为字符串"]
-const decided = workflow.launch(nodeRepl.requestMeta, {
+const decided = {
   ...task, resume: { ...result.continuation, action: "decide", decisions,
     ...(result.roundsUsed ? { feedback } : {}) }
-})
-const next = await decided.finished
-// 仅当得到新的暂停凭据时，后续请求才沿用这份追加了决策的任务
-const nextTask = { ...task, decisions: [...task.decisions, ...decisions] }
+}
 ```
+
+仅当得到新的暂停凭据时，后续请求才沿用追加了决策的 `const nextTask = { ...task, decisions: [...task.decisions, ...decisions] }`。
 
 ### 完成或取消暂停
 
 仅在 `ready_for_acceptance` 复验通过后签收一次。`diff` 说明实际变更及核查范围，`checks` 写明命令或人工复验过程及结果。两项去除首尾空白后各至少 8 个字符。桌面端负责证据真实性，无法复验时说明阻塞原因，禁止代填。仅返回 `accepted` 时报告签收。
 
 ```js
-const closed = workflow.launch(nodeRepl.requestMeta, {
+const closed = {
   ...task, resume: { ...result.pause, action: "accept", diff, checks }
-})
-nodeRepl.write(workflow.summary((await closed.finished).result))
+}
 ```
 
 撤销时改传 `resume: { ...result.pause, action: "cancel" }`，消费检查点并保留修改。已有取消标记时换回合也不能恢复写入。取消会重扫 Git，`changedFiles` 可能含暂停后他人的修改。若 `unresolved` 提示扫描失败，不能依据空列表判断无变更。

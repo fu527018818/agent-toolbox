@@ -18,7 +18,8 @@ skills/                         九个技能的入口、说明和界面元数据
     references/
     tests/                      参数构建与 JSONL 解析测试
   codex-gemini-workflow/
-    scripts/desktop.mjs         统一启动、事件等待、取消和最终结果
+    scripts/desktop.mjs         原生终端启动、取消和最终结果
+    scripts/terminal.mjs        桌面回合交接和本地命名管道
     scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
     scripts/events.mjs          三类事件、统计字段及唤醒规则
     scripts/retrieval-report.mjs  按需查询本地协作检索统计

@@ -8,7 +8,9 @@
 
 ```mermaid
 flowchart TD
-  U["@gemini · Codex App 主会话"] --> L["desktop.mjs · launch"]
+  U["@gemini · Codex App 主会话"] -->|exec_command| L["原生终端 · desktop.mjs --terminal"]
+  U -->|短调用| N["Node REPL · 当前回合和授权任务"]
+  N -->|本地命名管道 · 交接一次| L
   L -->|当前 App 回合和 stdin JSON| W["workflow.mjs · 校验请求与回合"]
   W -->|首次| B["START → baseline · Git 指纹和权限"]
   W -->|续接| C["检查原任务、权限、会话、工作区、轮次并消费凭据"]
@@ -33,7 +35,9 @@ flowchart TD
   W -.->|stderr 结构化事件| Q["desktop · 本地进度快照"]
   Q -->|首次启动确认| U
   Q -.->|仅卡片读取 get_progress| CUI["Gemini 进度卡片"]
-  O -->|finished 保留原结果，summary 输出摘要| U
+  O -->|私有结果| L
+  L -->|命名管道 · 完整结果和凭据| N
+  L -->|原终端会话 · 最终摘要| U
   L -.->|IPC cancel| W
 ```
 
@@ -45,7 +49,7 @@ flowchart TD
 
 | 文件 | 作用 |
 | --- | --- |
-| `SKILL.md`、`scripts/desktop.mjs` | 规定授权和验收边界，从桌面当前请求读取 App 标识并启动独立 CLI。 |
+| `SKILL.md`、`scripts/desktop.mjs`、`scripts/terminal.mjs` | 规定授权和验收边界。原生终端接收当前请求，启动和管理工作流进程，交回结果。 |
 | `scripts/workflow.mjs` | 处理 JSON、取消、续接前置检查和图调用，每次启动只调用一次图。 |
 | `scripts/graph.mjs`、`scripts/nodes.mjs` | 用 StateGraph 和条件边声明路径，各节点只执行所属阶段。 |
 | `scripts/state.mjs`、`scripts/contracts.mjs` | 用 StateSchema 和 Zod 定义状态、输入及模型输出。两端共用由 Zod 导出的 JSON Schema。 |
@@ -60,7 +64,7 @@ flowchart TD
 | `scripts/events.mjs` | 统一事件结构，筛选统计字段，定义终态和唤醒条件。 |
 | `tests/`、`package.json` 和锁文件 | 用模拟调用验证流程，固定 SDK 版本，使依赖独立于业务工程。 |
 
-**桌面端 → 工作流**　桌面传入[任务对象](../skills/codex-gemini-workflow/references/usage.md#从-node-repl-启动)。例如协作首次写入用 `mode: "collaborate", action: "execute"`。`desktop.mjs` 从当前请求元数据取得 `thread_id`、`turn_id`，通过参数传给脚本。子进程不访问桌面端的 `nodeRepl` 对象。
+**桌面端 → 工作流**　主会话在原生终端启动 `desktop.mjs --terminal`。Node REPL 从当前请求元数据取得 `thread_id`、`turn_id`，通过本机命名管道交接[任务对象](../skills/codex-gemini-workflow/references/usage.md#准备任务)。原生进程只接收一次请求，按原回合启动工作流。终端命令行不含任务、凭据或会话信息。
 
 **脚本 → Codex**　用 [`@openai/codex-sdk`](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) 的 `codex.startThread({ workingDirectory: cwd, sandboxMode: "read-only" })` 创建会话。通过 [thread.runStreamed](https://github.com/openai/codex/blob/main/sdk/typescript/src/thread.ts) 传入 `outputSchema` 和 `signal`，消费真实活动，要求完整的 `turn.completed` 和最终结构化消息。仅无流式方法的适配器沿用 `run()`，流式异常不回退重发。每次审查都开新会话。禁止规划或审查会话继续委派。SDK 会话有独立上下文和用量。
 
@@ -125,13 +129,17 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 | `codex-sdk` | 只读规划与审查，真实工具类型和去重调用数、命令状态、耗时和空闲时长、审查结论、发现数量及可用 token 计数。 |
 | `gemini` | 本次操作与只读标记、轮次、活动统计、实际工具步骤数、用量及执行结果。检查摘要区分 Git 累计文件数和 Gemini 报告的检查数及失败数。 |
 
-进度事件可传固定操作和错误类别、计划状态、筛选过的短标题与统计、退出码、重试对应的步骤编号和可识别的工作区源码文件名。仅从 `update_steps` 的结构化标题提取最多 64 字符的单行文本，排除路径、常见命令和敏感标记。事件不转发推理、工具输出、命令参数、完整计划对象、源码或原始对话。桌面端按序去重，仅允许一个等待者。`waitForEvent()` 最多交付一次启动和一次终态，不按时钟、阶段、返工轮次或工具活动唤醒。首次启动才会在事件中附带卡片编号。完整结果由 `run.finished` 留在本地，桌面参照[按事件等待](../skills/codex-gemini-workflow/references/usage.md#按事件等待)的示例只输出任务摘要。
+进度事件可传固定操作和错误类别、计划状态、筛选过的短标题与统计、退出码、重试对应的步骤编号和可识别的工作区源码文件名。仅从 `update_steps` 的结构化标题提取最多 64 字符的单行文本，排除路径、常见命令和敏感标记。事件不转发推理、工具输出、命令参数、完整计划对象、源码或原始对话。
+
+原生终端按序去重，启动和终态各交付一次，仅首次启动可附带卡片编号。阶段变化、返工和工具活动只更新卡片。桌面端通过[原终端会话](../skills/codex-gemini-workflow/references/usage.md#原生终端启动与收取结果)接收摘要。一次读取结束不影响进程，Node REPL 无需长时间调用 MCP。完整结果和一次性凭据经本地管道交给 `run.finished`，不写入卡片或终端输出。
+
+Node REPL 的连接断开后，原生进程仍持有工作流。在任务结束前，同一 App 线程可凭原管道编号重新连接，不得重复传入任务。原生进程退出时若接收端缺失，摘要标记 `localResultLost`。此时保留现场，不自动重发或签收。
 
 `scripts/progress.mjs` 根据已接收的事件生成卡片摘要，按桌面线程与工作流编号的组合摘要隔离。用户临时目录中的快照保留当前步骤与统计、最近 12 条活动、12 条脱敏工具记录和 8 条异常详情。24 小时未更新即过期，后续启动清理。合法续接沿用原编号，终态以进程退出后的桌面结果为准。调用统计、工具日志和单次工具异常仅供本地排查。
 
 `progress/server.mjs` 只读指定卡片，无法派发、续接或取消任务。`show_progress` 省略 `outputSchema` 和 `structuredContent`，返回简短确认，在 `_meta.progressId` 中传递编号。卡片也可从工具输入取得同一编号。桌面程序可能把缺省字段序列化为 `null`，卡片在 SDK 校验前清理空值。首次加载和后续刷新都只调用应用可见的 `get_progress`。卡片展示任务步骤、最近四条活动、文件数和检查结果，受阻时提示影响及后续处理。展示失败不影响执行和签收。
 
-脚本每 200 毫秒及各阶段间检查本回合的取消标记。持久会话另尝试只读查询 `thread_history_1.sqlite` 的 `interrupted` 状态，依赖本机表结构。取消或桌面 IPC 断开时向 SDK 传递 AbortSignal，Windows 私有 Job Object 回收本任务的进程树，包括审查期间空闲的 Worker 和 AGY。
+脚本每 200 毫秒及各阶段间检查本回合的取消标记。持久会话另尝试只读查询 `thread_history_1.sqlite` 的 `interrupted` 状态，依赖本机表结构。显式取消或原生终端与工作流之间的父子 IPC 断开时向 SDK 传递 AbortSignal，Windows 私有 Job Object 回收本任务的进程树，包括审查期间空闲的 Worker 和 AGY。
 
 | 情况 | 处理 |
 | --- | --- |
@@ -178,7 +186,7 @@ Windows 上用 Codex App 自带的 `0.178.0-alpha.5` 程序启动隔离的 app-s
 | 4 | 对接桌面验收，补齐用法与回归测试 | 覆盖单次签收、旧验收失效、桌面复核发现问题和重新验收。确认 SDK 子会话不会重复触发工作流。 |
 | 5 | 使用隔离进程测试暂停与续接 | 覆盖技术决策、并发消费、工作区漂移、检查点隐私、异常退出后禁止重放、第五轮签收及取消。 |
 | 6 | 统一入口与委托 | 分析、提交点评、全权实现和追问均为零 SDK 调用，拒绝跨模式或权限升级，委托无需签收。 |
-| 7 | 流式事件和等待 | 验证来源、轮次、脱敏、队列边界、等待到期、取消、异常进程及管道清理。 |
+| 7 | 原生终端和流式事件 | 验证单次派发、断线重连、来源、轮次、脱敏、取消、异常进程及管道清理。 |
 | 8 | AGY 进程复用 | 用真实 Windows 子进程和模拟提供方核对连续五轮的 PID、暂停续接、同回合任务隔离、授权变更、慢速正常退出、异常退出、收尾期间取消和宿主断开。 |
 | 9 | SDK 输入与审查 | 验证阶段字段白名单、无基线哈希、漏报路径和上轮证据。用购物车与计价模块的零数量反例检验首轮测试通过后仍可发现缺陷并返工。 |
 | 10 | Git 环境与统计 | 用两个临时 Git 工程模拟所有权差异。验证只有目标根目录及其工作目录可用，原配置不变。检查工具事件去重、可用 token、异常退出、取消及跨进程续接计数。 |
