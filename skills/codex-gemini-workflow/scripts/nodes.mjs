@@ -63,6 +63,7 @@ export function createNodes(runtime) {
         const data = {};
         const activity = value => {
           if (config.signal.aborted) return;
+          runtime.retrieval?.observe(stage, round, value);
           Object.assign(data, counters(value));
           emit('activity', stage, round, activityData(value), source);
         };
@@ -120,7 +121,7 @@ export function createNodes(runtime) {
 
     plan: node('plan', async ({ task, usage }, signal, activity) => {
       codex ??= await createCodex(workspaceRoots(task));
-      const plan = await askCodex(codex, 'plan', { task }, signal, usage.sdk, activity);
+      const plan = await askCodex(codex, 'plan', { task }, signal, usage.sdk, activity, runtime.retrieval?.key);
       if (plan.status === 'blocked') return stop('blocked', 'decision_required', plan.blockers);
       const outside = plan.paths.filter(file => !allowed(task, file));
       if (outside.length) return stop('blocked', 'scope_conflict', outside);
@@ -153,7 +154,7 @@ export function createNodes(runtime) {
       if (!request.readOnly) beginWrite(runtime);
       const entry = { round, usage: null };
       usage.gemini.push(entry);
-      const response = await worker(request, { threadId, turnId, signal, activity, task, round });
+      const response = await worker(request, { threadId, turnId, signal, activity, task, round, retrievalKey: runtime.retrieval?.key });
       poll();
       const workerResult = validate(response, workerSchema, 'worker');
       entry.usage = tokens(workerResult.result.usage);
@@ -203,7 +204,7 @@ export function createNodes(runtime) {
       codex ??= await createCodex(workspaceRoots(task));
       const assessment = await askCodex(codex, 'review', {
         task, round: roundsUsed, report, previousFindings: feedback, changedFiles
-      }, signal, usage.sdk, activity);
+      }, signal, usage.sdk, activity, runtime.retrieval?.key);
       poll();
       const current = inspectWorkspace(runtime);
       if (state.expected !== current.expected) {

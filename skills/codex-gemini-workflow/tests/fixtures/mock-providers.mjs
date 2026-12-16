@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -17,7 +18,7 @@ Codex.prototype.startThread = options => {
   if (DELEGATE || NO_MODELS) throw new Error('Unexpected SDK thread');
   const extra = options.additionalDirectories?.[0]?.replaceAll('\\', '/');
   const target = extra ? extra + '/hello.txt' : 'hello.txt';
-  return { run: async (prompt, { outputSchema, signal }) => {
+  const thread = { run: async (prompt, { outputSchema, signal }) => {
     if (outputSchema.properties.steps) {
       const plan = { status: 'ready', steps: ['add text'], paths: [target], blockers: [] };
       if (FAULT === 'plan') Object.assign(plan, { status: 'blocked', blockers: [blocker] });
@@ -42,4 +43,16 @@ Codex.prototype.startThread = options => {
     if (FAULT === 'decision') Object.assign(result, { status: 'blocked', blockers: [blocker], evidence: [] });
     return { finalResponse: JSON.stringify(result) };
   } };
+  if (process.env.RETRIEVAL_TEST) thread.runStreamed = async (prompt, options) => {
+    assert.doesNotMatch(prompt, /retrievalKey|targetId/);
+    const response = await thread.run(prompt, options);
+    const item = { type: 'command_execution', id: 'file-reader', command: 'type private-file.txt' };
+    return { events: [
+      { type: 'item.started', item: { ...item, status: 'in_progress' } },
+      { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0 } },
+      { type: 'item.completed', item: { type: 'agent_message', text: response.finalResponse } },
+      { type: 'turn.completed', usage: { input_tokens: 50, output_tokens: 12 } }
+    ] };
+  };
+  return thread;
 };

@@ -6,6 +6,7 @@ import { acquireSlot, rememberSession, sessionReadOnly } from '../../../shared/w
 import { bindCodexTurn } from '../scripts/codex-turn.mjs';
 import { buildGeminiInvocation, geminiAdapter } from './gemini-adapter.mjs';
 import { spawnAgy } from './spawn-agy.mjs';
+import { createProbe } from '../scripts/retrieval-probe.mjs';
 
 // AGY reports cumulative counters. Never attribute an unknown delta to a turn.
 function turnUsage(current, previous) {
@@ -52,8 +53,10 @@ export function serveTask(validateRequest) {
       }
       session = id;
     }
-    const error = geminiAdapter.consume(result, event, data => send({ type: 'activity', ...data }),
-      active.invocation.cwd, active.invocation.addDir);
+    const error = geminiAdapter.consume(result, event, data => {
+      if (active.probe) data.retrieval = active.probe(data, event.step_update);
+      send({ type: 'activity', ...data });
+    }, active.invocation.cwd, active.invocation.addDir);
     active.complete = result.completed;
     return error;
   }
@@ -162,7 +165,8 @@ export function serveTask(validateRequest) {
     round = message.round;
     const started = Date.now();
     const transcript = createTranscript(consume);
-    active = { invocation, transcript, started, lastActivity: started, stderr: '' };
+    const probe = createProbe(message.retrievalKey, [invocation.cwd, ...(invocation.addDir ?? [])]);
+    active = { invocation, transcript, started, lastActivity: started, stderr: '', probe };
     active.timer = setInterval(() => {
       send({ type: 'activity', events: transcript.events, toolCalls: transcript.toolCalls, toolFailures: transcript.toolFailures,
         elapsedMs: Date.now() - started, idleMs: Date.now() - active.lastActivity });

@@ -21,6 +21,7 @@ skills/                         九个技能的入口、说明和界面元数据
     scripts/desktop.mjs         统一启动、事件等待、取消和最终结果
     scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
     scripts/events.mjs          三类事件、统计字段及唤醒规则
+    scripts/retrieval-report.mjs  按需查询本地协作检索统计
     progress/                   本地 MCP 进度卡片，随 Windows Codex 目标安装
     scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
     scripts/nodes.mjs           规划、执行、审查及验收准备
@@ -102,6 +103,8 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 ### Gemini 委托与协作
 
 Windows 上需要 Node.js 22+ 和 npm。首次安装或拉取更新后，在仓库根目录运行 `node install.mjs codex`。安装器按锁文件校验并补齐工作流和[进度卡片](skills/codex-gemini-workflow/references/usage.md#进度卡片)的依赖，用随附的 Codex CLI 在当前用户的 `config.toml` 注册 `gemini_progress`。重复运行保留已有配置，包括已禁用或同名的自定义服务。
+
+协作开发默认在系统临时目录保留 30 天匿名检索统计。需要分析 SDK 规划与 Gemini 首轮检索的重合情况时，从仓库根目录运行 `node skills/codex-gemini-workflow/scripts/retrieval-report.mjs --last 10`。可用 `GEMINI_RETRIEVAL_STATS=0` 关闭采集。详见[检索统计](skills/codex-gemini-workflow/references/usage.md#检索统计)。
 
 运行任务时使用已登录的 AGY，无需修改业务工程或配置 LangSmith。曾安装独立 Gemini Worker 或验收 Hook 时请看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
 

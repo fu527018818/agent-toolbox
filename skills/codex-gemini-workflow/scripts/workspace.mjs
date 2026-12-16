@@ -147,5 +147,7 @@ export function inspectWorkspace(runtime) {
       conflicts.push(projectPath(task, scope, 'Git HEAD'));
     }
   }
+  runtime.lastExpected = expected;
+  runtime.retrieval?.boundary(expected);
   return { changedFiles, conflicts, expected };
 }

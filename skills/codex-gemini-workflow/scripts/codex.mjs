@@ -3,6 +3,7 @@ import { planSchema, reviewSchema, outputSchema, parseOutput } from './contracts
 import { tokens } from './events.mjs';
 import { commandOperation, failureCause, trackRetries } from './activity.mjs';
 import { additionalContext, pathInstructions } from './workspace.mjs';
+import { createProbe } from './retrieval-probe.mjs';
 
 // Only called with the canonical root matched by baseline or resume checks.
 // Git's process-scoped config also covers commands started in a subdirectory.
@@ -88,7 +89,7 @@ const prompts = {
 
 // Mirror Thread.run's final-message semantics, retaining only aggregate
 // activity. Never forward item text, command strings, tool inputs or results.
-async function runTurn(thread, prompt, options, activity) {
+async function runTurn(thread, prompt, options, activity, probe) {
   if (!thread.runStreamed) return thread.run(prompt, options);
   const started = Date.now();
   let last = started, events = 0, finalResponse, usage, completed = false;
@@ -133,6 +134,7 @@ async function runTurn(thread, prompt, options, activity) {
         else if (['in_progress', 'completed'].includes(item.status)) data.status = item.status;
         else if (event.type === 'item.completed') data.status = 'completed';
         if (item.type === 'command_execution') retry(data, item.command, true);
+        if (probe && item.type === 'command_execution') data.retrieval = probe(data, item);
         report(data);
       }
     }
@@ -145,7 +147,7 @@ async function runTurn(thread, prompt, options, activity) {
   }
 }
 
-export async function askCodex(client, stage, context, signal, usage, activity = () => {}) {
+export async function askCodex(client, stage, context, signal, usage, activity = () => {}, retrievalKey) {
   signal.throwIfAborted();
   const thread = client.startThread({
     ...(context.task.additionalWorkspaces && { additionalDirectories: context.task.additionalWorkspaces.map(scope => scope.cwd) }),
@@ -162,7 +164,8 @@ export async function askCodex(client, stage, context, signal, usage, activity =
   signal.addEventListener('abort', abort, { once: true });
   let result;
   try {
-    result = await Promise.race([runTurn(thread, prompt, { outputSchema: outputSchema(schema), signal }, activity), cancelled]);
+    const probe = createProbe(retrievalKey, [context.task.cwd, ...(context.task.additionalWorkspaces ?? []).map(scope => scope.cwd)]);
+    result = await Promise.race([runTurn(thread, prompt, { outputSchema: outputSchema(schema), signal }, activity, probe), cancelled]);
   } finally {
     signal.removeEventListener('abort', abort);
     clearTimeout(timer);

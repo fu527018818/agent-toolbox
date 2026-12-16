@@ -12,6 +12,8 @@ import { finished } from 'node:stream/promises';
 import { alive, until } from '../../../tests/windows-worker-fixture.mjs';
 import { snapshot, launch, workspace } from '../scripts/desktop.mjs';
 import { progressDirectory, readProgress } from '../scripts/progress.mjs';
+import { report } from '../scripts/retrieval-report.mjs';
+import { retrievalDirectory } from '../scripts/retrieval.mjs';
 
 const windows = { skip: process.platform !== 'win32', timeout: 45000 };
 const hook = fileURLToPath(new URL('../../claude-consult/scripts/interrupt.mjs', import.meta.url));
@@ -38,8 +40,8 @@ function fixture(t) {
   }
   const env = { NODE_OPTIONS: '--import=' + preload.href, AGY_BIN: 'fixture-agy', AGY_LOG: log, USERPROFILE: tmp, HOME: tmp, CODEX_HOME: tmp,
     CODEX_THREAD_ID: thread, TMP: tmp, TEMP: tmp, TMPDIR: tmp };
-  let directory;
-  function begin(task, extra = {}, turn = randomUUID()) {
+  let directory, stats;
+  function begin(task, extra = {}, turn = randomUUID(), options) {
     const overrides = { ...env, DELEGATE: task.mode === 'delegate' ? task.resume?.taskAction ?? task.action : '', ...extra };
     const meta = { 'x-codex-turn-metadata': { thread_id: overrides.CODEX_THREAD_ID, turn_id: turn } };
     const previous = { ...process.env };
@@ -47,7 +49,8 @@ function fixture(t) {
     try {
       Object.assign(process.env, overrides);
       directory = progressDirectory();
-      run = launch(meta, task);
+      stats = retrievalDirectory();
+      run = launch(meta, task, options);
     } finally {
       for (const key of Object.keys(overrides)) {
         if (previous[key] === undefined) delete process.env[key];
@@ -89,8 +92,56 @@ function fixture(t) {
     decisions: [], allowedPaths: ['hello.txt'], excludedPaths: [], acceptance: ['greeting'],
     checks: ['node test.mjs'], baseline: snapshot(cwd) };
   const progress = run => readProgress(run.cardId, directory);
-  return { cwd, thread, start, begin, records, task, progress, env: { ...process.env, ...env } };
+  return { cwd, thread, start, begin, records, task, progress, get stats() { return stats; }, env: { ...process.env, ...env } };
 }
+
+test('SDK and private AGY IPC share anonymous task-local comparisons through rework and acceptance', windows, async t => {
+  const { cwd, task, begin, start, env, progress } = fixture(t);
+  fs.writeFileSync(path.join(cwd, 'private-file.txt'), 'PRIVATE DATA');
+  const input = { ...task, baseline: snapshot(cwd) };
+  const run = begin(input, { RETRIEVAL_TEST: '1', REWORK: '1' });
+  const { result } = await run.finished;
+  assert.equal(result.status, 'ready_for_acceptance', JSON.stringify(result));
+  assert.doesNotMatch(JSON.stringify([progress(run), run.progress(), result]), /retrieval|targetId|private-file|PRIVATE DATA/);
+  const accepted = await start({ ...input, resume: { ...result.pause, ...evidence } });
+  assert.equal(accepted.status, 'accepted');
+  const directory = path.join(env.TMP, fs.readdirSync(env.TMP).find(name => name.startsWith('gemini-retrieval-')));
+  const cli = fileURLToPath(new URL('../scripts/retrieval-report.mjs', import.meta.url));
+  const query = spawnSync(process.execPath, [cli, '--workflow-id', result.workflowId, '--json'], {
+    env: { ...env, NODE_OPTIONS: '' }, encoding: 'utf8', windowsHide: true
+  });
+  assert.equal(query.status, 0, query.stderr);
+  const data = JSON.parse(query.stdout);
+  assert.equal(data.skipped, 0);
+  assert.deepEqual([data.tasks.length, data.tasks[0].launches, data.tasks[0].status], [1, 2, 'accepted']);
+  assert.deepEqual([data.comparable, data.overlap, data.overlapRate], [2, 2, 1]);
+  assert.equal(data.total.first.repeated, 1);
+  assert.equal(data.total.rework.repeated, 2);
+  assert.equal(data.total.review.comparable, 2);
+  assert.equal(data.tasks[0].stages[0].usage.input_tokens, 50);
+  for (const file of fs.readdirSync(directory)) {
+    assert.doesNotMatch(fs.readFileSync(path.join(directory, file), 'utf8'), /private-file|PRIVATE DATA|add greeting|gemini-id|hello.txt/);
+  }
+});
+
+test('parallel launches share a stats folder without merging tasks, opt-out and write errors do not block delivery', windows, async t => {
+  const a = fixture(t), b = fixture(t);
+  const shared = { TMP: a.env.TMP, TEMP: a.env.TEMP, USERPROFILE: a.env.USERPROFILE, HOME: a.env.HOME };
+  const left = a.begin(a.task), right = b.begin(b.task, shared);
+  assert.equal(a.stats, b.stats);
+  const pair = await Promise.all([left.finished, right.finished]);
+  assert.ok(pair.every(({ result }) => result.status === 'ready_for_acceptance'));
+  assert.deepEqual(report({ directory: a.stats }).tasks.map(x => x.workflowId).sort(),
+    pair.map(({ result }) => result.workflowId).sort());
+  const disabled = fixture(t), broken = fixture(t);
+  const off = disabled.begin(disabled.task, {}, undefined, { retrieval: false });
+  const denied = broken.begin(broken.task);
+  fs.writeFileSync(broken.stats, 'not a directory');
+  const outcomes = await Promise.all([off.finished, denied.finished]);
+  assert.ok(outcomes.every(({ result }) => result.status === 'ready_for_acceptance' && result.pause));
+  assert.equal(fs.existsSync(disabled.stats), false);
+  assert.equal(fs.readFileSync(broken.stats, 'utf8'), 'not a directory');
+});
 
 test('both Windows transports pass the authorized downstream repo to AGY and retain it on rework', windows, async t => {
   for (const mode of ['delegate', 'collaborate']) {

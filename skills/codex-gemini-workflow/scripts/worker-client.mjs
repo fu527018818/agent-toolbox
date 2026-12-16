@@ -96,7 +96,7 @@ export function createGeminiTask(binding) {
     resolve({ code: null, result: message.result });
   }
 
-  function run(request, { task, round, activity, threadId, turnId }) {
+  function run(request, { task, round, activity, threadId, turnId, retrievalKey }) {
     signal.throwIfAborted();
     verifyDirectories(request, task);
     if (pending || closing || closed || threadId !== binding.threadId || turnId !== binding.turnId ||
@@ -123,7 +123,7 @@ export function createGeminiTask(binding) {
     }
     pending = { ...Promise.withResolvers(), round, activity };
     const { promise } = pending;
-    send({ type: 'request', round, request });
+    send({ type: 'request', round, request, retrievalKey });
     return promise;
   }
 

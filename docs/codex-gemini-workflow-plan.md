@@ -158,6 +158,10 @@ Windows 沙箱可能以不同用户执行 Git。基线或续接校验确认真�
 
 ## 6. 验证范围
 
+### 本地检索统计
+
+SDK 和 Gemini Worker 在原有工具事件中解析读取与搜索，在本地生成按任务隔离的 HMAC 指纹。私有 IPC 只传递统计所需的指纹和分类，公开事件通过字段白名单过滤。文件版本取自元数据，目录版本复用工作区检查。采集过程不读取旧报告。每次有效运行独立发布一份统计文件，显式查询时才按 `workflowId` 合并。统计与进度卡片、模型上下文、续接凭据和验收决策相互独立。查询及口径见[检索统计](../skills/codex-gemini-workflow/references/usage.md#检索统计)。
+
 ### 卡片与模型上下文
 
 Windows 上用 Codex App 自带的 `0.178.0-alpha.5` 程序启动隔离的 app-server，以本地固定响应模拟模型，检查实际发出的请求。直接调用和代码模式均只收到首次确认及宿主附加信息。每种模式通过应用接口读取进度 101 次，新增模型请求与工具消息均为零。显式开启下一轮后，请求仍只包含一次工具结果，没有刷新记录或快照。对同一份真实任务快照，直接调用的工具输出按 JSON 序列化后的 UTF-8 大小从 1,568 字节降至 130 字节。具体字节数会随内容和宿主包装变化。
@@ -192,6 +196,7 @@ Windows 上用 Codex App 自带的 `0.178.0-alpha.5` 程序启动隔离的 app-s
 ```cmd
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs
 node --test skills/codex-gemini-workflow/progress/test.mjs
+node --test skills/codex-gemini-workflow/tests/retrieval_test.mjs
 node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs
 node --test skills/codex-gemini-workflow/tests/desktop_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs skills/claude-consult/tests/interrupt_test.mjs
 node --test tests/install_test.mjs tests/worker_install_test.mjs

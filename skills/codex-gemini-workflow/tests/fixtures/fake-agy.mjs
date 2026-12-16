@@ -60,6 +60,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (FAULT === 'broken') { console.log('{incomplete'); continue; }
   if (FAULT === 'busy') continue;
   if (seq === 1) send({ event: 'init', conversation_id: SESSION });
+  if (process.env.RETRIEVAL_TEST) {
+    assert.doesNotMatch(prompt, /retrievalKey|targetId/);
+    for (const step_index of [2, 3]) {
+      send({ event: 'step_update', step_update: { step_index, state: 'ACTIVE',
+        tool_info: { name: 'read_file', parameters: { Path: 'private-file.txt' } } } });
+      send({ event: 'step_update', step_update: { step_index, state: 'DONE' } });
+    }
+  }
   if (process.env.CARD_TEST) {
     function tool(step_index, name, parameters, state) {
       send({ event: 'step_update', step_update: { step_index, state,

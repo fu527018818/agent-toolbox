@@ -9,12 +9,13 @@ export { snapshot, workspace } from './workspace.mjs';
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
 
 // Only the desktop caller has live request metadata. Never cache it in a task.
-export function launch(requestMeta, task, { card = true } = {}) {
+export function launch(requestMeta, task, { card = true, retrieval = true } = {}) {
   if (globalThis.process?.env?.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
   const { thread_id: threadId, turn_id: turnId } = requestMeta?.['x-codex-turn-metadata'] ?? {};
   if (!threadId || !turnId) throw new Error('Current desktop turn metadata required.');
   const input = JSON.stringify(task);
   const child = spawn('node', [cli, '--desktop', '--codex-turn', threadId, turnId], {
+    ...(!retrieval && { env: { ...process.env, GEMINI_RETRIEVAL_STATS: '0' } }),
     cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc']
   });
   const roots = [task.baseline?.root ?? task.cwd];
