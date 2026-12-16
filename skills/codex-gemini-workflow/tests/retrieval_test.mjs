@@ -38,8 +38,8 @@ function fixture(t) {
       stages.set(stage + round, { stage, round, elapsedMs: 7, toolCalls: step });
       return data.retrieval;
     }
-    const save = (status = 'ready_for_acceptance') => stats.save({
-      status, durationMs: 101, metrics: { stages: [...stages.values()] }, usage: { sdk: [], gemini: [] }
+    const save = (status = 'completed') => stats.save({
+      status, durationMs: 101, metrics: { stages: [...stages.values()] }, usage: { gemini: [] }
     });
     return { stats, emit, save };
   };
@@ -76,11 +76,12 @@ test('file versions, exact ranges, cross-tool reads, scope boundaries, failed an
   emit('review', 1, 1, cmd('type PRIVATE.ts'));
   save();
   const data = report({ directory });
-  const first = data.total.first;
+  const first = data.total.execution;
   assert.deepEqual([first.attempts, first.comparable, first.unknown, first.failed], [12, 6, 5, 1]);
-  assert.deepEqual([data.overlap, data.overlapRate, first.repeated, first.changedReads], [2, 2 / 6, 1, 1]);
+  assert.deepEqual([data.overlap, data.overlapRate, first.repeated, first.changedReads], [0, null, 3, 1]);
   assert.equal(first.coverage, 0.5);
-  assert.equal(data.total.review.overlap, 1);
+  assert.ok(data.tasks[0].stages.every(s => s.source === 'gemini'));
+  assert.doesNotMatch(formatReport(data), /SDK|首轮重合率/);
   assert.ok(data.tasks[0].stages[1].details.some(x => x.workspace === 1 && !x.overlap));
   assert.doesNotMatch(JSON.stringify(data), /targetId|PRIVATE|cmd\.exe|[a-f0-9]{32}/);
   assert.doesNotMatch(fs.readFileSync(path.join(directory, fs.readdirSync(directory)[0]), 'utf8'), /PRIVATE|CODE|cmd\.exe|first|second/);
@@ -99,7 +100,7 @@ test('only equivalent explicit single-file literal searches match across tools',
   emit('execute', 1, 5, native({ CaseInsensitive: false, Includes: ['*.ts'] }));
   save();
   const data = report({ directory });
-  assert.deepEqual([data.overlap, data.comparable, data.total.first.repeated], [1, 5, 0]);
+  assert.deepEqual([data.overlap, data.comparable, data.total.execution.repeated], [0, 0, 1]);
 });
 
 test('search query, parameters, target and existing workspace version all participate', t => {
@@ -125,8 +126,8 @@ test('search query, parameters, target and existing workspace version all partic
   emit('execute', 5, 1, search); // interrupted before another workspace check
   save();
   const data = report({ directory });
-  assert.deepEqual([data.overlap, data.comparable, data.total.first.repeated], [1, 6, 1]);
-  assert.deepEqual([data.total.rework.comparable, data.total.rework.unknown, data.total.rework.repeated], [1, 3, 0]);
+  assert.deepEqual([data.overlap, data.comparable, data.total.execution.repeated], [0, 0, 2]);
+  assert.deepEqual([data.total.execution.comparable, data.total.execution.unknown], [7, 3]);
   assert.doesNotMatch(fs.readFileSync(path.join(directory, fs.readdirSync(directory)[0]), 'utf8'), /PRIVATE|keyword|OTHER|clean|query/);
 });
 
@@ -148,15 +149,15 @@ test('concurrent workflows stay isolated, resumes reuse only their own task keys
   resume.save();
   const again = open();
   again.emit('execute', 2, 1, read());
-  again.save('accepted');
+  again.save('completed');
   const data = report({ directory, days: 1 });
   assert.equal(data.tasks.length, 1);
   assert.equal(data.tasks[0].launches, 3);
-  assert.equal(data.total.rework.repeated, 1);
-  assert.equal(data.overlapRate, 1);
+  assert.equal(data.total.execution.repeated, 2);
+  assert.equal(data.overlapRate, null);
   assert.equal(report({ directory, last: 1 }).tasks[0].workflowId, workflowId);
-  assert.equal(report({ directory, workflowId: other }).overlapRate, 0);
-  assert.equal(report({ directory }).overlapRate, 0.5);
+  assert.equal(report({ directory, workflowId: other }).total.execution.repeated, 0);
+  assert.equal(report({ directory }).overlapRate, null);
   assert.equal(report({ directory, workflowId: randomUUID() }).overlapRate, null);
 });
 
@@ -203,4 +204,21 @@ test('report CLI stays local, accepts explicit selectors and rejects invalid com
   assert.equal(call('--workflow-id', '../bad').status, 1);
   assert.equal(JSON.parse(call('--workflow-id', workflowId, '--json').stdout).samples, 0);
   assert.match(call('--days', '7').stdout, /无可比数据/);
+});
+
+test('historical SDK segments retain their original attribution and ratios', t => {
+  const { directory, open } = fixture(t);
+  const { emit, save } = open();
+  emit('plan', 0, 1, cmd('type PRIVATE.ts'));
+  emit('execute', 1, 1, read());
+  save();
+  const file = path.join(directory, fs.readdirSync(directory)[0]);
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.schema = 1;
+  data.status = 'accepted';
+  fs.writeFileSync(file, JSON.stringify(data));
+  const history = report({ directory });
+  assert.equal(history.overlapRate, 1);
+  assert.equal(history.total.execution.comparable, 0);
+  assert.match(formatReport(history), /历史 SDK 规划/);
 });

@@ -2,67 +2,55 @@
 name: codex-gemini-workflow
 description: >-
   Use for @gemini, $codex-gemini-workflow, or an explicit request in Windows
-  Codex App to have Gemini analyze, design, review, implement, test or continue
-  a task. Relay fully delegated work or collaborate with read-only Codex SDK
-  planning and review. Discussion alone never authorizes a model call or edit.
+  Codex App to have Gemini analyze, review, plan, implement or continue a task.
+  Codex App chooses direct execution or joint planning and owns the final brief.
+  Discussion alone never authorizes a model call or edit.
 ---
 
 # Gemini 委托与协作
 
-仅 Codex App 主会话可按[桌面用法](references/usage.md)从 `scripts/desktop.mjs` 启动。禁止直接调用 AGY、执行或导入内部 Worker、另写入口或递归委派。
+仅 Codex App 主会话可按[桌面用法](references/usage.md)通过 `scripts/desktop.mjs` 启动。禁止直接调用 AGY、执行或导入内部 Worker、另写入口或递归委派。
 
 ## 先判断用户意图
 
-单独提及 `@gemini`、讨论流程或询问用法时不启动。用户指定的模式优先。只读不得升级为写入，模式与权限冲突时先澄清。
+只提及 `@gemini`、讨论流程或询问用法时不启动。用户明确指定的模式优先。只读请求始终只读。关联的只读问题在同仓库、同目标、同权限时合并，保留原话和必要背景。
 
-| 用户要求 | mode | action |
+| 用户要求或情况 | mode | action |
 | --- | --- | --- |
+| 分析、咨询、只要方案 | delegate | analyze，只读 |
 | 点评提交或差异 | delegate | review，只读 |
-| 调查、分析、给方案 | delegate | analyze，只读 |
-| 全权交给 Gemini、Codex 只传话 | delegate | 按原任务选 analyze、review 或已授权的 execute |
-| 实现、修复 | collaborate | execute |
-| 继续原任务、回答提问 | 继承 | resume，带原任务和最新一次性凭据 |
+| 全权交给 Gemini、App 只传话 | delegate | 按原任务选 analyze、review 或已授权的 execute |
+| 已授权实现，任务简单或方案清晰 | collaborate | execute，直接执行 |
+| 已授权实现，关键细节或路线尚未明确 | collaborate | plan，只读联合规划 |
+| 继续讨论、回复或追问 | 继承 | resume，使用最新一次性凭据 |
 
-同仓库、同目标、同权限的关联只读问题合并一次，保留原话和必要背景。仅 `analyze` 可传 `effort`，默认 `medium`，简单定位可选 `low`，复杂方案用 `high`。点评固定 `high`，实现和返工沿用 AGY 设置。
+仅 `analyze` 允许指定 `effort`，默认 `medium`，简单定位可选 `low`，复杂调查可选 `high`。点评固定 `high`，联合规划用 `medium`，写入沿用 AGY 设置。
 
-用户在 A 项目中明确要求修改下游 B 时，按[跨项目写入](references/usage.md#跨项目写入)选择工作区。只需 B 时直接以 B 为 `cwd`。同时需要 A 的上下文时，保留 A 并将 B 加入 `additionalWorkspaces`，只授权用户指定的改动。已明确的项目和范围无需重复确认。不要通过扩大到共同父目录或关闭沙箱解决跨仓库问题。
+## 由 App 主导执行提示词
 
-## 按模式执行
+**直接执行优先。** App 判断是否需要联合规划。已有充分计划时，即使任务规模较大也直接整理执行提示词。无需为了走流程先调用一次 Gemini。全权委托时按用户原意转达，不另行规划或添加门禁。
 
-**全权委托**时，Gemini 在授权内自行调查、决策，获准写入时自行实现、测试、自审和修复。桌面端只转达原任务、进度、问题、答复和结果，处理权限、异常与取消。超出授权原样询问用户。不得规划、调用 SDK、复跑测试、安排返工或独立验收。
+**联合规划。** App 提供目标、已知依据、约束和待定问题。Gemini 只读调查并提出实现步骤、路径、风险、异议和可选检查。App 评估建议，有实质分歧时向原会话追问，讨论轮数按需决定。只在缺少用户决策或授权时打断用户。`planned` 表示收到建议，尚未实施。
 
-**协作开发**按[协作协议](../../shared/worker/protocol.md)分工。
+**定稿与交付。** App 决定最终方案，在 `instructions` 中写明已定细节、约束、预期结果和汇报要求，按需补充 `paths` 与 `checks`。按[联合规划转执行](references/usage.md#联合规划转执行)把定稿交给原 Gemini 会话。Gemini 在授权范围内自主执行。执行期间仅处理阻塞、异常、权限和取消。完成后直接汇报，不自动审查、复测、返工或签收。用户明确要求的新审查另按只读点评处理。
 
-| 角色 | 职责 |
-| --- | --- |
-| Codex App | 确认方案、授权范围、验收条件和验证命令，独立复验并签收，不代写代码 |
-| Codex SDK | 只读规划步骤、路径和风险，每轮用新线程独立审查实际差异和证据 |
-| Gemini | 深入调查，编写业务代码和测试，自审、验证、返工 |
-| Workflow | 核对工作区，仅在明确要求 `rework` 且有余量时自动返工。含首轮最多五轮，末轮仍审查 |
+**测试门禁。** 三种实现路径都只按最终提示词的 `checks` 决定自测。默认为空，不要求测试，不补默认命令。区分功能验收标准与测试命令。将用户明确要求的测试及 App 选定的必要检查写入 `checks`。Gemini 的建议不会自动成为门禁。全权委托只列用户要求的检查。实际跑过的测试无论成功、失败或重试，都要在最终答复中汇报命令、退出码及结果。门禁缺失、失败或结果不明时说明原因，不得声称通过。若 `testReportGap` 表明测试记录不全，明确披露已观察和已报告的数量。
 
 ## 启动和等待
 
-1. 核实 AGENTS.md 和授权。写入前保存 Git 基线、允许和排除路径，保护已有修改和索引。
-2. 首轮、续接和签收均按[原生终端启动与收取结果](references/usage.md#原生终端启动与收取结果)执行。用 `exec_command` 启动 `desktop.mjs --terminal`，Node REPL 只交接一次当前回合和任务。用 `write_stdin` 收取原终端的结果，禁止在 REPL 内长等或重发请求。首次启动含 `cardId` 时只展示一次卡片。只输出终态摘要，完整结果和凭据留在本地。不要轮询进度、打印阶段事件或调用 `get_progress`。
-3. [续接](references/usage.md#续接和验收)沿用原任务、基线、累计决策、模式、权限、强度和会话。目标、模式或授权改变时核实现场后另开任务。
-4. 协作返回 `ready_for_acceptance` 后独立复验，通过后[签收一次](references/usage.md#完成或取消暂停)。仅 `accepted` 表示已签收。
-5. 撤销授权立即[取消](references/usage.md#停止与取消)。结果不明时保留现场。禁止猜测会话、自动重放、换模型、重置轮次、提交或推送。
+1. 核对 AGENTS.md 和授权。实现及其规划均保存 Git 基线、允许和排除路径，保护已有修改和索引。只改下游项目时以其为 `cwd`。需要同时读取原项目时按[跨项目写入](references/usage.md#跨项目写入)添加指定项目，不扩大到共同父目录或关闭沙箱。
+2. 每次派发或续接均按[原生终端启动与收取结果](references/usage.md#原生终端启动与收取结果)执行。用 `exec_command` 启动 `desktop.mjs --terminal`，Node REPL 只交接一次当前回合和请求。用 `write_stdin` 收取原终端的结果，不在 REPL 内长等。首次收到 `cardId` 时展示一次卡片。只输出终态摘要，完整结果和凭据留在本地。禁止轮询进度、打印阶段事件、调用 `get_progress` 或重复派发。
+3. [续接](references/usage.md#续接与结果)保留原任务、权限、工作区、基线、强度和会话。只有已授权的 `plan` 在返回 `planned` 后可转入执行。普通只读分析或点评不能转写。目标或授权改变时核实现场后另开任务。
+4. 撤销授权立即[取消](references/usage.md#停止与取消)。结果不明时保留现场。禁止猜测会话、自动重放、换模型、提交或推送。
 
-## 进度播报
+## 进度与结果
 
-只有用户主动查询[检索统计](references/usage.md#检索统计)时才运行本地报告。查询本身不启动 Gemini 或 SDK。不要把指纹、重合率或报告自动发到卡片、提示词或任务结果中。
+卡片展示步骤、最近活动、变更文件数和已报告的检查结果。卡片不可用时仍等待原终端结果。仅用户主动查询时运行[本地检索统计](references/usage.md#检索统计)，不把统计加入执行提示词。
 
-进度卡片自行读取任务步骤、最近活动、变更文件数和检查结果。工具调用统计、日志和单次工具异常留在本地，仅在明确需要排查时按项读取。聊天只保留启动确认、需要决定或授权的阻塞、重要异常、必要的审查和验收结论及最终结果。任务暂停时，说明影响和是否需要用户介入。续接、返工、取消和签收沿用原卡片，别把编号或内部事件贴到聊天。卡片不可用时直接等待结果，不重复创建卡片、轮询或重新派发。
+聊天只报新增事实。每段一个任务和一个来源，段间空行，段首加粗标签。多任务时一并加粗任务名。不要从心跳推测动作或百分比，不转发内部事件、凭据或工具原文。
 
-只报新增事实。**每段只写一个任务的一个来源，段间留一个空行**。段首加粗来源标签，多任务时一并加粗任务名。按实际轮次汇报，不从心跳推测动作或百分比，不转发工具原文。
+- **[Codex App]** 路由、定稿和必要决策。
+- **[Gemini]** 建议、改动、实际测试及结论。
+- **[Workflow]** 工作区核对、阻塞和终止。说明影响以及是否需要用户介入。
 
-- `[Workflow]` 实际变更、阻塞、签收和终止。
-- `[Codex SDK]` 规划、独立审查、发现和复验结果。
-- `[Gemini]` Gemini 报告的测试或结论。
-- `[Codex App]` 桌面端自己的决策、复验和统计说明。仅用于聊天，不作为工作流事件来源。
-
-双任务播报示例
-
-**[Workflow] B 版** 已签收。
-
-**[Gemini] A 版** 需要确认是否保留旧接口。
+最终答复结合各次派发的实际结果，说明改动、测试和未解决事项。全权委托时注明 Gemini 来源并转达原意。

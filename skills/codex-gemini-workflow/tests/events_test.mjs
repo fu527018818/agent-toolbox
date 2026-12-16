@@ -37,7 +37,7 @@ test('only startup and process exit wake the desktop while the card receives eve
   const { child, run, emit, line, close, released } = fixture({ id: 'card-id', update: e => received.push(e) });
   child.stderr.write('unstructured diagnostic\n');
   emit('workflow_started', 'workflow', 0);
-  emit('stage_started', 'plan', 0, {}, 'codex-sdk');
+  emit('stage_started', 'plan', 0, {}, 'gemini');
   line(received.at(-1));
   line({ ...received.at(-1), workflowId: 'other', sequence: 99 });
   assert.deepEqual(await run.waitForEvent(), { type: 'workflow_started', cardId: 'card-id' });
@@ -45,8 +45,8 @@ test('only startup and process exit wake the desktop while the card receives eve
   assert.throws(() => run.waitForEvent(), /one event wait/);
   emit('stage_started', 'execute', 1, { action: 'execute' }, 'gemini');
   emit('checks_completed', 'checks', 1, { files: 3, checks: 1, failed: 0 }, 'gemini');
-  emit('stage_started', 'review', 1, {}, 'codex-sdk');
-  emit('rework_required', 'rework', 1, { findings: 1 }, 'codex-sdk');
+  emit('stage_started', 'execute', 1, {}, 'gemini');
+  emit('stage_started', 'inspect', 1);
   emit('decision_required', 'inspect', 1, { status: 'blocked' });
   close('blocked', 1, 'decision_required');
   assert.deepEqual(await next, { type: 'decision_required', data: { status: 'blocked' } });
@@ -63,7 +63,7 @@ test('heartbeats and stages never install a wait timer', async t => {
   const waiting = run.waitForEvent();
   for (let i = 1; i <= 500; i++) emit('activity', 'execute', 1, { events: i }, 'gemini');
   assert.deepEqual(run.progress(), { status: 'running', stage: 'execute', round: 1 });
-  emit('activity', 'review', 1, { tool: 'command_execution' }, 'codex-sdk');
+  emit('activity', 'execute', 1, { tool: 'command_execution' }, 'gemini');
   emit('completed', 'inspect', 1, { status: 'completed' });
   assert.equal(timer.mock.callCount(), 0);
   close();
@@ -84,18 +84,18 @@ test('a long run has the same model-facing output as a short run, without period
     for (let i = 0; i < count; i++) {
       emit('activity', 'execute', 1, { tool: 'read', step: i, toolCalls: i, file: 'PRIVATE.ts' }, 'gemini');
       if (!(i % 100)) emit('activity', 'execute', 1, { elapsedMs: i * 5000 }, 'gemini');
-      if (!(i % 2000)) emit('stage_started', 'review', 1, {}, 'codex-sdk');
+      if (!(i % 2000)) emit('stage_started', 'execute', 1, {}, 'gemini');
     }
     t.mock.timers.tick(12 * 3600000);
     await Promise.resolve();
     assert.equal(woken, false);
-    close('ready_for_acceptance', 0, undefined, { metrics: { toolCalls: count }, usage: { tokens: count },
-      worker: { stderr: 'PRIVATE' }, evidence: [{ criterion: 'visible', evidence: 'passed' }],
+    close('completed', 0, undefined, { metrics: { toolCalls: count }, usage: { tokens: count },
+      worker: { stderr: 'PRIVATE' }, message: 'visible result passed',
       pause: { checkpoint: 'PRIVATE' }, continuation: { checkpoint: 'PRIVATE' }, checks: [{ command: 'test', exitCode: 0 }] });
     const { result } = await run.finished;
     assert.equal(result.metrics.toolCalls, count);
     assert.equal(result.pause.checkpoint, 'PRIVATE');
-    assert.deepEqual(await waiting, { type: 'ready_for_acceptance', data: { status: result.status } });
+    assert.deepEqual(await waiting, { type: 'completed', data: { status: result.status } });
     assert.equal(await run.waitForEvent(), null);
     return JSON.stringify([first, summary(result)]);
   }
@@ -109,14 +109,14 @@ test('resuming the same card never advertises a second show action', async () =>
   const { run, emit, close } = fixture({ id: 'original', update() {} });
   emit('workflow_started', 'workflow', 1, { resuming: true });
   emit('stage_started', 'execute', 2, { action: 'resume' }, 'gemini');
-  close('accepted');
+  close('completed');
   assert.equal(run.cardId, 'original');
   assert.deepEqual(await run.waitForEvent(), { type: 'workflow_started' });
-  assert.deepEqual(await run.waitForEvent(), { type: 'completed', data: { status: 'accepted' } });
-  assert.deepEqual(summary((await run.finished).result), { status: 'accepted' });
+  assert.deepEqual(await run.waitForEvent(), { type: 'completed', data: { status: 'completed' } });
+  assert.deepEqual(summary((await run.finished).result), { status: 'completed' });
 });
 
-test('final projection preserves decisions and review evidence without duplicating payloads or credentials', () => {
+test('final projection preserves decisions and check results without duplicating payloads or credentials', () => {
   const questions = ['which branch?'];
   const decision = summary({ status: 'blocked', stage: 'inspect', reason: 'decision_required',
     unresolved: questions, questions, continuation: { sessionId: 'PRIVATE' } });
@@ -138,7 +138,7 @@ test('desktop cancellation is idempotent and suppresses late progress and succes
   const waiting = run.waitForEvent();
   run.cancel();
   run.cancel();
-  emit('stage_started', 'review', 1, {}, 'codex-sdk');
+  emit('stage_started', 'execute', 1, {}, 'gemini');
   const metrics = { agyStarts: 1, agyReuses: 0 };
   close('completed', 0, undefined, { metrics, continuation: { checkpoint: 'late' }, message: 'late' });
   assert.equal((await waiting).type, 'cancelled');

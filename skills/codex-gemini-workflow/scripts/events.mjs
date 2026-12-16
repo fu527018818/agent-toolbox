@@ -30,14 +30,14 @@ export function stageMetrics(stage, round, source, data) {
   return row;
 }
 
-export function summarizeStages(stages, mode) {
+export function summarizeStages(stages) {
   const requests = stages.filter(row => row.source === 'gemini');
   const count = field => requests.every(row => row[field] != null)
     ? requests.reduce((sum, row) => sum + row[field], 0) : null;
   return {
     stages, agyStarts: count('agyStarts'), agyReuses: count('agyReuses'),
-    implementationRounds: mode === 'collaborate' ? requests.filter(row => row.round === 1).length : 0,
-    reworkRounds: mode === 'collaborate' ? requests.filter(row => row.round > 1).length : 0
+    planningCalls: requests.filter(row => row.stage === 'plan').length,
+    executionCalls: requests.filter(row => row.stage === 'execute').length
   };
 }
 
@@ -76,11 +76,11 @@ export function eventStream(workflowId, send) {
   };
 }
 
-const cleanExits = ['ready_for_acceptance', 'accepted', 'completed'];
+const cleanExits = ['planned', 'completed'];
 export const terminalStatuses = [...cleanExits, 'needs_review', 'blocked', 'failed', 'cancelled', 'model_at_capacity'];
 export const expectsCleanExit = status => cleanExits.includes(status);
 
 export function terminalType({ status, reason }) {
   if (status === 'blocked' && reason === 'decision_required') return 'decision_required';
-  return status === 'accepted' ? 'completed' : status;
+  return status;
 }

@@ -21,21 +21,22 @@ export function readProgress(id, directory = progressDirectory()) {
 
 const tools = { read: '阅读', edit: '编辑', search: '搜索', command: '命令', test: '测试', steps: '更新计划',
   command_execution: '命令', mcp_tool_call: '工具', web_search: '检索', other: '工具' };
-const stages = { baseline: '核对工作区基线', plan: '制定实现方案', execute: '实现修改并自测', inspect: '核对变更与检查结果',
-  review: 'Codex 独立审查', verify: '核对验收条件', acceptance: '独立验收与签收', shutdown: '等待 Gemini 退出' };
-const outcomes = { accepted: '已签收', completed: '已完成', ready_for_acceptance: '待独立验收',
+const stages = { baseline: '核对工作区基线', plan: 'Gemini 只读调查与建议', brief: 'Codex App 定稿',
+  execute: '执行任务', checks: '指定测试', inspect: '核对工作区与结果', shutdown: '等待 Gemini 退出' };
+const outcomes = { completed: '已完成', planned: '方案已返回',
   needs_review: '需复核', blocked: '已阻塞', model_at_capacity: '额度受限', failed: '执行失败', cancelled: '已取消' };
 const taskNames = { analyze: '只读分析', review: '代码点评', execute: '委托实现' };
-const owners = { 'codex-sdk': 'SDK', gemini: 'Gemini', workflow: '工作流' };
+const owners = { gemini: 'Gemini', workflow: '工作流' };
 
-function checklist({ mode, action }) {
-  const keys = mode === 'collaborate' ? ['baseline', 'plan', 'execute', 'inspect', 'review', 'verify', 'acceptance'] :
-    ['baseline', 'execute', 'inspect'];
-  const readOnly = action !== 'execute';
+function checklist({ action, resuming, planned, gates }, previous) {
+  const planning = action === 'plan';
+  const joint = planning || planned || previous?.steps?.some(step => step.key === 'plan');
+  const keys = ['baseline', ...(joint ? ['plan', 'brief'] : []), 'execute', ...(gates ? ['checks'] : [])];
+  if (!planning) keys.push('inspect');
+  const titles = { analyze: '分析源码与调用链', review: '审查代码差异' };
   return keys.map(key => ({
-    key, state: 'pending',
-    title: key === 'execute' && readOnly ? (action === 'review' ? '审查代码差异' : '分析源码与调用链') :
-      key === 'inspect' && readOnly ? '核对工作区与任务结果' : stages[key]
+    key, state: (key === 'baseline' && resuming) || (['plan', 'brief'].includes(key) && !planning) ? 'done' : 'pending',
+    title: (key === 'execute' && titles[action]) || stages[key]
   }));
 }
 
@@ -83,7 +84,8 @@ export function createProgress(thread, root, directory = progressDirectory()) {
     const now = Date.now();
     view = previous || { id, name: event.data.mode === 'collaborate' ? '协作开发' : taskNames[event.data.action],
       recent: [], calls: 0, failures: 0, files: null, checks: null, elapsed: 0 };
-    view.steps ??= checklist(event.data);
+    view.steps = checklist(event.data, previous);
+    if (event.data.mode === 'collaborate') view.name = view.steps.some(s => s.key === 'plan') ? '联合规划与执行' : '直接执行';
     view.log ??= [];
     view.issues ??= [];
     view.notice = '';
@@ -146,18 +148,19 @@ export function createProgress(thread, root, directory = progressDirectory()) {
     view.files = event.data.files === null ? null : result.changedFiles?.length ?? view.files;
     view.notice = outcomeMessage(result, view.phase);
     const failed = ['failed', 'needs_review', 'blocked', 'model_at_capacity'].includes(status);
-    const acceptance = view.steps.find(item => item.key === 'acceptance');
-    const target = view.steps.find(item => item.key === result.stage) ??
+    const brief = view.steps.find(item => item.key === 'brief');
+    const target = view.steps.find(item => item.key === (result.reason === 'checks_not_passed' ? 'checks' : result.stage)) ??
+      view.steps.find(item => item.key === 'plan') ??
       view.steps.find(item => item.state === 'active');
     for (const item of view.steps) {
       delete item.active;
       delete item.plan;
       if (item.state === 'active' || item.state === 'waiting') item.state = 'pending';
     }
-    if (status === 'accepted' || status === 'completed') {
+    if (status === 'completed') {
       for (const item of view.steps) item.state = 'done';
-    } else if (status === 'ready_for_acceptance' && acceptance) {
-      acceptance.state = 'waiting';
+    } else if (status === 'planned' && brief) {
+      brief.state = 'waiting';
     } else if (target) {
       const blocked = view.steps.find(item => item.state === 'blocked');
       (blocked ?? target).state = failed ? 'blocked' : 'stopped';
@@ -180,7 +183,6 @@ export function createProgress(thread, root, directory = progressDirectory()) {
       calls = failures = 0;
       view.phase = current?.title ?? stages[stage];
       if (current) {
-        // Rework and resumed decisions invalidate later milestones from the preceding round.
         for (const item of view.steps.slice(view.steps.indexOf(current))) {
           item.state = 'pending';
           delete item.active;
@@ -189,10 +191,7 @@ export function createProgress(thread, root, directory = progressDirectory()) {
         }
         current.state = 'active';
       }
-      if (stage === 'execute') {
-        view.checks = null;
-        if (round > 1 && view.steps.some(item => item.key === 'review')) current.title = view.phase = '按反馈修改并自测';
-      }
+      if (stage === 'execute') view.checks = null;
       record('开始', view.phase, event);
     }
     calls = data.toolCalls ?? calls;
@@ -211,21 +210,12 @@ export function createProgress(thread, root, directory = progressDirectory()) {
       }
       const stopped = ['failed', 'blocked', 'needs_review', 'incomplete', 'model_at_capacity'].includes(data.outcome);
       current.state = !stopped ? 'done' : view.steps.some(item => item.state === 'blocked') ? 'pending' : 'blocked';
-      if (stage === 'plan' && data.planTotal != null) {
-        current.detail = '共 ' + data.planTotal + ' 步';
-        record('规划', '已制定 ' + data.planTotal + ' 步实现方案', event);
-      }
-      if (stage === 'review' && data.findings != null) {
-        current.detail = data.outcome === 'pass' ? '审查通过' : '发现 ' + data.findings + ' 项问题';
-        record('审查', 'Codex ' + current.detail, event);
-      }
     } else if (type === 'checks_completed') {
       view.files = data.files;
-      view.checks = { total: data.checks, failed: data.failed };
-      record('检查', data.checks ? '报告 ' + data.checks + ' 项检查，' + (data.failed ? data.failed + ' 项失败' : '全部通过') :
-        '未报告检查结果', event, data.failed > 0);
-    } else if (type === 'rework_required') {
-      record('返工', data.remaining ? '审查要求返工，还可修改 ' + data.remaining + ' 轮' : '已达返工轮次上限', event);
+      if (current) current.state = data.gaps ? 'blocked' : 'done';
+      view.checks = data.checks ? { total: data.checks, failed: data.failed } : null;
+      if (data.checks) record('检查', '报告 ' + data.checks + ' 项检查，' +
+        (data.failed ? data.failed + ' 项失败' : '全部通过'), event, data.failed > 0);
     } else if (type === 'stage_failed') {
       if (current) current.state = data.cancelled ? 'stopped' : 'blocked';
       record('异常', stages[stage] ?? '执行阶段', event, true);
@@ -241,7 +231,7 @@ export function createProgress(thread, root, directory = progressDirectory()) {
     update(event, result) {
       if (disabled) return;
       try { receive(event, result); }
-      catch { disabled = true; clearTimeout(timer); } // Never affect dispatch, cancellation or acceptance.
+      catch { disabled = true; clearTimeout(timer); } // Never affect dispatch or cancellation.
     }
   };
 }

@@ -5,30 +5,31 @@ import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { bindCodexTurn, interruptMarker } from './codex-turn.mjs';
 import { consume, readPause, reserveWorkspace, restorePause, savePause } from './checkpoints.mjs';
 import { eventStream, expectsCleanExit, summarizeStages, terminalType } from './events.mjs';
-import { limit, parseRequest } from './contracts.mjs';
+import { parseRequest, planningScope } from './contracts.mjs';
 import { isCapacityError } from './provider-status.mjs';
 import { createGeminiTask } from './worker-client.mjs';
-import { buildGraph, recursionLimit } from './graph.mjs';
+import { buildGraph } from './graph.mjs';
 import { inspectWorkspace } from './workspace.mjs';
 import { initial, resultOf, stop } from './state.mjs';
 import { createRetrieval } from './retrieval.mjs';
 
 async function prepareResume(runtime, resume, saver, config) {
   const { task, threadId, directory, last, poll } = runtime;
-  const saved = readPause(resume, runtime);
+  const handoff = resume.action === 'execute';
+  const saved = readPause(resume, handoff ? { ...runtime, task: planningScope(task) } : runtime);
   if (!saved) return stop('blocked', 'stale_continuation');
-  runtime.plannedPaths = resume.plannedPaths;
   runtime.pendingResume = resume;
   poll();
   const { turnId, writeId, checkpoint, kind } = saved;
-  const action = resume.action ?? (task.mode === 'delegate' ? 'reply' : 'rework');
+  const action = resume.action ?? 'reply';
   if (fs.existsSync(interruptMarker(threadId, turnId)) || runtime.wasInterrupted?.(turnId)) {
     consume(resume, directory);
     return stop('cancelled', 'user_interrupt');
   }
   if (action !== 'cancel') {
-    if (task.action === 'execute' && resume.roundsUsed) {
-      if (!writeId) return stop('blocked', 'unverifiable_write');
+    if (handoff && kind !== 'plan_ready') return stop('blocked', 'plan_not_ready');
+    if (task.action === 'execute') {
+      if (!handoff && !writeId) return stop('blocked', 'unverifiable_write');
       const reason = reserveWorkspace(runtime, writeId);
       if (reason) return stop('blocked', reason);
     }
@@ -36,29 +37,19 @@ async function prepareResume(runtime, resume, saver, config) {
     last.changedFiles = changedFiles;
     if (expected !== checkpoint.channel_values.expected) return stop('blocked', 'stale_continuation');
     if (conflicts.length) return stop('blocked', 'scope_conflict', conflicts);
-    if (task.mode === 'delegate') {
-      if (kind !== 'followup') return stop('blocked', 'stale_continuation');
-    } else if (action === 'accept') {
-      if (kind !== 'acceptance') return stop('blocked', 'desktop_acceptance_required');
-    } else {
-      if (resume.roundsUsed >= limit) return stop('blocked', 'round_limit', resume.feedback);
-      if ((action === 'decide') !== (kind === 'decision')) return stop('blocked', 'decision_required');
-      if (resume.roundsUsed && (!resume.sessionId || !resume.feedback)) return stop('blocked', 'feedback_required');
-    }
   }
   await restorePause(saver, config, saved);
   poll();
   if (!consume(resume, directory)) return stop('blocked', 'stale_continuation');
   runtime.pendingResume = undefined;
-  const resolved = resume.decisions ? { ...task, decisions: [...task.decisions, ...resume.decisions] } : task;
-  return new Command({ resume: { task: resolved, action, message: resume.message, feedback: resume.feedback, changedFiles: last.changedFiles } });
+  return new Command({ resume: { task, action, message: resume.message, changedFiles: last.changedFiles } });
 }
 
 export async function runWorkflow(input, options = {}) {
   const start = Date.now();
   const { threadId, turnId, signal: userSignal = new AbortController().signal, check, stderr = process.stderr,
     progress = event => stderr.write(JSON.stringify(event) + '\n') } = options;
-  // A lost Worker must also interrupt an SDK review that is still running.
+  // Transport failures interrupt the active graph invocation.
   const failureSignal = new AbortController();
   const signal = AbortSignal.any([userSignal, failureSignal.signal]);
   const poll = () => { check?.(); signal.throwIfAborted(); };
@@ -77,12 +68,13 @@ export async function runWorkflow(input, options = {}) {
         result.unresolved = [...result.unresolved, cause.message];
       }
     }
-    result.durationMs = Date.now() - start;
-    result.metrics = summarizeStages(runtime.stages, result.mode);
-    if (ticket) {
-      if (state.status !== 'completed') result.pause = ticket;
-      if (result.mode === 'delegate' || state.roundsUsed < limit) result.continuation = ticket;
+    // An activity label can reveal an omitted test, never prove that a gate passed.
+    if (runtime.testSteps?.size > result.checks.length) {
+      result.testReportGap = { observed: runtime.testSteps.size, reported: result.checks.length };
     }
+    result.durationMs = Date.now() - start;
+    result.metrics = summarizeStages(runtime.stages);
+    if (ticket) result.continuation = ticket;
     runtime.retrieval?.save(result);
     runtime.emit(terminalType(result), state.stage, state.roundsUsed, {
       status: state.status, files: scanFailed ? null : result.changedFiles.length,
@@ -95,7 +87,7 @@ export async function runWorkflow(input, options = {}) {
     if (process.env.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
     const { task, resume } = parseRequest(input);
     if (!resume) poll();
-    if (!isMainEntry(import.meta.url) && (!options.worker || (task.mode === 'collaborate' && !options.codex))) {
+    if (!isMainEntry(import.meta.url) && !options.worker) {
       throw new Error('Use the desktop workflow to start production providers.');
     }
     runtime.task = task;
@@ -106,7 +98,7 @@ export async function runWorkflow(input, options = {}) {
       runtime.gemini = createGeminiTask({ threadId, turnId, signal, fail: error => failureSignal.abort(error) });
     }
     const saver = new MemorySaver();
-    const config = { configurable: { thread_id: workflowId }, signal, recursionLimit, durability: 'sync' };
+    const config = { configurable: { thread_id: workflowId }, signal, durability: 'sync' };
     const graph = buildGraph(runtime, saver);
     runtime.last = initial(task);
     let entry = runtime.last;
@@ -122,7 +114,8 @@ export async function runWorkflow(input, options = {}) {
         expected: runtime.lastExpected });
     }
     runtime.emit('workflow_started', 'workflow', resume?.roundsUsed ?? 0,
-      { mode: task.mode, action: task.action, resuming: Boolean(resume) });
+      { mode: task.mode, action: task.action, resuming: Boolean(resume),
+        planned: resume?.action === 'execute', gates: task.checks?.length ?? 0 });
 
     const state = await graph.invoke(entry, config);
     runtime.last = state;
@@ -144,8 +137,7 @@ export async function runWorkflow(input, options = {}) {
       }
       ticket = await savePause(saver, config, kind, {
         workflowId, task: state.task, threadId, turnId, writeId: runtime.writeId, directory: options.directory,
-        root: (task.baseline ?? runtime.readBaseline).root,
-        plannedPaths: state.implementationPlan?.paths ?? runtime.plannedPaths
+        root: (task.baseline ?? runtime.readBaseline).root
       });
       poll();
     }
@@ -161,7 +153,7 @@ export async function runWorkflow(input, options = {}) {
     const cancelled = userSignal.aborted || cause?.message === 'user_interrupt';
     if (cancelled && runtime.pendingResume) consume(runtime.pendingResume, options.directory);
     const failure = cancelled ? stop('cancelled', 'user_interrupt') :
-      stop(isCapacityError(cause?.message) ? 'model_at_capacity' : 'failed', cause?.message ?? String(cause), runtime.last.feedback);
+      stop(isCapacityError(cause?.message) ? 'model_at_capacity' : 'failed', cause?.message ?? String(cause));
     return finish({ ...runtime.last, ...failure }, { rescan: true });
   } finally {
     for (const lease of runtime.leases ?? []) lease.release();
@@ -196,7 +188,6 @@ if (isMainEntry(import.meta.url)) {
     });
     const output = JSON.stringify(result) + '\n';
     if (['cancelled', 'failed', 'model_at_capacity'].includes(result.status)) {
-      // An SDK descendant may still hold a pipe after abort (including a lost AGY during review).
       // Flush the result and close the workflow's kill-on-close Job handle.
       process.stdout.write(output, () => process.exit(1));
     } else process.stdout.write(output);

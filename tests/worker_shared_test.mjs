@@ -73,16 +73,20 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
       assert.equal(preview.readOnly, !writable);
       const [preamble, task] = preview.stdinPrompt.split('\n\n---\n\n');
       assert.equal(task, stage.prompt);
+      const expected = buildWorkerPreamble(true, false, !codex);
       if (!codex && !writable) {
-        assert.ok(preamble.startsWith(buildWorkerPreamble() + '\n'));
+        assert.ok(preamble.startsWith(expected + '\n'));
         assert.match(preamble, /Run each Git command directly.*`cmd \/c`/);
       } else {
-        assert.equal(preamble, buildWorkerPreamble());
+        assert.equal(preamble, expected);
       }
       if (codex) {
+        assert.match(preamble, /run the relevant verification commands/);
         const policy = writable ? 'workspace-write' : 'read-only';
         assert.ok(preview.args.includes(policy) || preview.args.includes(`sandbox_mode="${policy}"`));
       } else {
+        assert.match(preamble, /Run tests only when explicitly listed/);
+        assert.doesNotMatch(preamble, /run the relevant verification commands/);
         assert.equal(preview.args.includes('accept-edits'), writable);
         assert.equal(preview.settings.permissions.deny.includes('write_file(*)'), !writable);
       }

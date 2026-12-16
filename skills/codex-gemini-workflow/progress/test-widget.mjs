@@ -62,12 +62,12 @@ export async function exerciseWidget(html, initial, snapshot) {
   doc.dispatchEvent(new Event('visibilitychange'));
   await nextTurn();
   assert.equal(reads(), 122);
-  current = { ...snapshot, status: 'ready_for_acceptance' };
+  current = { ...snapshot, status: 'planned' };
   await find('button').onclick();
   assert.ok([...timers.values()].includes(5000));
-  current = { ...snapshot, status: 'accepted', phase: '已签收' };
+  current = { ...snapshot, status: 'completed', phase: '已完成' };
   await find('button').onclick();
-  assert.equal(find('.state').textContent, '已签收');
+  assert.equal(find('.state').textContent, '已完成');
   assert.equal(timers.size, 0);
   show(initial);
   await nextTurn();

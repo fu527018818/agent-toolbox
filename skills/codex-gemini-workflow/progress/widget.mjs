@@ -16,18 +16,7 @@ function element(tag, text, className) {
 
 const states = { active: '进行中', done: '已完成', pending: '待处理', waiting: '等待中', blocked: '暂停', stopped: '已停止' };
 function visibleSteps(steps) {
-  const list = [];
-  for (const step of steps) {
-    const previous = list.at(-1);
-    if (step.key === 'plan' && step.state === 'done' && previous?.state === 'done') {
-      list[list.length - 1] = { title: '核对基线并制定方案', state: 'done' };
-    } else if (step.key === 'acceptance' && step.state === 'pending' && previous?.state === 'pending') {
-      list[list.length - 1] = { title: '核对验收条件并签收', state: 'pending' };
-    } else if (step.state === 'active' && step.plan?.length) {
-      list.push(...step.plan);
-    } else list.push(step);
-  }
-  return list;
+  return steps.flatMap(step => step.state === 'active' && step.plan?.length ? step.plan : [step]);
 }
 
 function showStep(step) {
@@ -36,7 +25,7 @@ function showStep(step) {
   marker.setAttribute('aria-hidden', 'true');
   const active = step.state === 'active';
   if (active) item.setAttribute('aria-current', 'step');
-  const title = !active ? step.title : step.key === 'review' ? 'Codex 正在独立审查' : '正在' + step.title;
+  const title = !active ? step.title : '正在' + step.title;
   const suffix = ['blocked', 'waiting', 'stopped'].includes(step.state) ? states[step.state] :
     step.detail || (active && step.active);
   item.setAttribute('aria-label', [step.title, states[step.state], step.active, step.detail].filter(Boolean).join('，'));
@@ -56,7 +45,7 @@ function paint(updateList = true) {
   const now = Date.now();
   const running = status === 'running';
   const quiet = running && now - updated > 125000;
-  card.classList.toggle('done', ['completed', 'accepted'].includes(status));
+  card.classList.toggle('done', status === 'completed');
   card.classList.toggle('warning', quiet || ['blocked', 'failed', 'model_at_capacity', 'needs_review'].includes(status));
   find('#name').textContent = view.name;
   const list = visibleSteps(steps);
@@ -100,7 +89,7 @@ async function refresh() {
     paint(changed);
     find('#note').textContent = '';
     card.hidden = false;
-    const interval = view.status === 'running' ? 2000 : view.status === 'ready_for_acceptance' ? 5000 : 0;
+    const interval = view.status === 'running' ? 2000 : view.status === 'planned' ? 5000 : 0;
     if (interval && card.open && !document.hidden) timer = setTimeout(refresh, interval);
   } catch {
     if (taskId !== current) return;

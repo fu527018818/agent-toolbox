@@ -1,4 +1,4 @@
 interface:
   display_name: "Gemini"
-  short_description: "Delegate analysis and reviews or collaborate on code"
+  short_description: "Plan with Gemini when needed, then hand off the App brief"
   default_prompt: "Use $codex-gemini-workflow to route my task to Gemini with the requested mode and permissions."

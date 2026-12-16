@@ -12,10 +12,11 @@ if (resumed) assert.equal(args[args.indexOf('--conversation') + 1], SESSION);
 assert.equal(process.env.CODEX_GEMINI_CHILD, 'agy');
 assert.ok(!process.env.NO_MODELS);
 assert.ok(args.includes('--sandbox') && args.includes('--json-schema'));
-assert.equal(args.includes('accept-edits'), !delegated || delegated === 'execute');
+const planning = process.env.PLANNING === '1';
+assert.equal(args.includes('accept-edits'), !planning && (!delegated || delegated === 'execute'));
 // Check what actually reached the CLI after the desktop and Worker transports.
 const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
-if (delegated === 'analyze' || delegated === 'review') {
+if (planning || delegated === 'analyze' || delegated === 'review') {
   assert.deepEqual(settings.permissions.allow, ['command(*)']);
   assert.ok(settings.permissions.deny.includes('write_file(*)'));
   assert.ok(settings.permissions.deny.includes('edit_file(*)'));
@@ -47,9 +48,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.match(prompt, /You own technical decisions/);
     assert.doesNotMatch(prompt, /to the lead/);
     if (delegated === 'review' && !second) assert.match(prompt, /git show HEAD/);
-  } else if (second) {
-    const context = JSON.parse(prompt.split('\n').at(-1));
-    assert.ok(context.feedback.length && (extra || context.allowedPaths[0] === 'hello.txt'));
+  } else if (planning) {
+    assert.match(prompt, /Read-only joint planning/);
+  } else {
+    assert.match(prompt, /final Codex App brief/);
+    if (process.env.BRIEF) assert.ok(prompt.includes(process.env.BRIEF));
   }
   if (args.includes('accept-edits')) fs.writeFileSync(target, second ? 'Hello again' : 'Hello');
   record({ kind: 'input', seq: ++seq, resumed, agy: process.pid, worker: process.ppid, child: descendant?.pid });
@@ -76,7 +79,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     tool(2, 'read_file', { Path: 'src/entry.ts' }, 'ACTIVE');
     tool(2, 'read_file', { Path: 'src/entry.ts' }, 'DONE');
     tool(3, 'run_command', { CommandLine: 'rg PRIVATE' }, 'DONE');
-    if (!delegated || delegated === 'execute') {
+    if (args.includes('accept-edits')) {
       tool(4, 'edit_file', { TargetFile: 'src/entry.ts', Content: 'PRIVATE source' }, 'DONE');
       tool(5, 'run_command', { CommandLine: 'node --test PRIVATE' }, 'ACTIVE');
       await new Promise(resolve => setTimeout(resolve, Number(process.env.CARD_TEST)));
@@ -84,13 +87,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   }
   send({ event: 'step_update', step_update: { step_index: 1, tool_info: { name: 'private tool' } } });
-  const structured_output = delegated ? {
-    status: 'completed', message: second ? 'continued' : 'done', questions: [], checks: []
-  } : { files: [target], selfReview: 'read the greeting', checks: [{ command: 'node test.mjs', exitCode: 0 }], blockers: [] };
-  let conversation_id = SESSION;
-  if (seq > 1 && FAULT === 'changed') conversation_id = 'another';
-  if (seq > 1 && FAULT === 'missing') conversation_id = undefined;
-  const response = { event: 'result', result: { status: 'SUCCESS', conversation_id, num_turns: FAULT === 'stale' ? 1 : seq,
+  const checks = args.includes('accept-edits') ? JSON.parse(prompt.split('\n').at(-1)).checks : [];
+  const structured_output = FAULT === 'plan' ?
+    { status: 'blocked', message: 'Need a decision', questions: ['Which greeting?'], checks: [] } :
+    { status: 'completed', message: planning ? 'proposed steps' : second ? 'continued' : 'done', questions: [],
+      checks: checks.map(command => ({ command, exitCode: 0 })) };
+  const conversation_id = FAULT === 'changed' ? 'another' : SESSION;
+  const response = { event: 'result', result: { status: 'SUCCESS', conversation_id, num_turns: seq,
     usage: { total_tokens: 10 * seq, input_tokens: 7 * seq }, denied_actions: process.env.DENIED ? ['test'] : [],
     structured_output } };
   send(response);

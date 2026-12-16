@@ -42,6 +42,7 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
       await assert.rejects(fs.stat(codexConfig), { code: 'ENOENT' });
       const initial = install('codex');
       assert.deepEqual(initial.configured, [{ agent: 'codex', server: 'gemini_progress', file: codexConfig }]);
+      await assert.rejects(fs.stat(sdk), { code: 'ENOENT' });
       const linked = path.join(env.CODEX_HOME, 'skills/codex-gemini-workflow');
       const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
       const codex = path.join(workflow, 'node_modules/@openai/codex-win32-' + process.arch, 'vendor', triple, 'bin/codex.exe');
@@ -65,18 +66,17 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
       await fs.writeFile(probe, [
         "import {pathToFileURL} from 'node:url';",
         "const root = pathToFileURL(process.argv[2]).href;",
-        "const { createCodex } = await import(root + '/scripts/codex.mjs');",
+        "const { runWorkflow } = await import(root + '/scripts/workflow.mjs');",
         "const { workerCli } = await import(root + '/scripts/worker-client.mjs');",
-        "await import(root + '/scripts/workflow.mjs');",
         "await import(root + '/worker/task-stream.mjs');",
-        "console.log(JSON.stringify([typeof (await createCodex()).startThread, workerCli]));"
+        "console.log(JSON.stringify([typeof runWorkflow, workerCli]));"
       ].join('\n'));
       const resolve = () => JSON.parse(execFileSync(process.execPath, [probe, linked], opts));
       assert.deepEqual(resolve(), ['function', await fs.realpath(path.join(workflow, 'worker/run-gemini.mjs'))]);
-      const keepSdk = path.join(workflow, 'node_modules/keep');
+      const keepWorkflow = path.join(workflow, 'node_modules/keep');
       const keepCard = path.join(cardModules, 'keep');
       const configText = await fs.readFile(codexConfig, 'utf8');
-      await fs.writeFile(keepSdk, 'unchanged');
+      await fs.writeFile(keepWorkflow, 'unchanged');
       await fs.writeFile(keepCard, 'unchanged');
       assert.equal(install('codex').configured, undefined);
       assert.equal(await fs.readFile(keepCard, 'utf8'), 'unchanged');
@@ -89,9 +89,11 @@ test('Windows installs one local Koffi, reuses it across targets and repairs dam
           assert.equal(await fs.readFile(codexConfig, 'utf8'), configText);
         });
       }
-      assert.equal(await fs.readFile(keepSdk, 'utf8'), 'unchanged');
-      await fs.unlink(sdk);
+      assert.equal(await fs.readFile(keepWorkflow, 'utf8'), 'unchanged');
+      await fs.unlink(codex);
       install('codex');
+      assert.ok((await fs.stat(codex)).size > 0);
+      await assert.rejects(fs.stat(sdk), { code: 'ENOENT' });
       assert.equal(resolve()[0], 'function');
       for (const file of ['@langchain/langgraph/dist/index.js', '@langchain/langgraph-checkpoint/package.json',
         'zod/index.js']) {

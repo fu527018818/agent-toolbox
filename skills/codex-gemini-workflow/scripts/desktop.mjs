@@ -33,21 +33,17 @@ export function launch(requestMeta, task, { card = true, retrieval = true } = {}
 // Keep the full result and its single-use credentials local. A terminal summary
 // carries the deliverable, verification evidence or decisions, never telemetry.
 export function summary(result) {
-  const { status, stage, reason, message, questions, changedFiles, checks, evidence, selfReview, unresolved } = result;
-  if (status === 'accepted') return { status };
+  const { status, stage, reason, message, questions, changedFiles, checks, unresolved } = result;
   const output = { status };
   if (!expectsCleanExit(status)) Object.assign(output, { stage, reason });
   if (message) output.message = message;
   if (questions?.length) output.questions = questions;
   if (changedFiles?.length) output.changedFiles = changedFiles;
   if (checks?.length) output.checks = checks;
-  if (status === 'ready_for_acceptance') {
-    output.evidence = evidence;
-    output.selfReview = selfReview;
-  }
+  if (result.testReportGap) output.testReportGap = result.testReportGap;
   if (unresolved?.length && !(reason === 'decision_required' && questions?.length)) {
     // Provider errors can contain a raw tool payload or many repeated attempts.
-    // Keep structured workflow decisions, conflicts and review findings intact.
+    // Keep structured workflow decisions, conflicts and missing checks intact.
     if (result.worker && ['needs_review', 'failed', 'model_at_capacity'].includes(status)) {
       const messages = unresolved.map(item => typeof item === 'string' ? item : item?.message);
       output.issues = [...new Set(messages.filter(text => typeof text === 'string').map(text => text.slice(0, 240)))].slice(0, 3);
@@ -91,7 +87,7 @@ export function observe(child, card) {
     let event;
     try { event = JSON.parse(line); } catch { return; }
     if (!event?.workflowId || !Number.isSafeInteger(event.sequence) || event.sequence <= (last?.sequence ?? 0) ||
-        !['workflow', 'codex-sdk', 'gemini'].includes(event.source) ||
+        !['workflow', 'gemini'].includes(event.source) ||
         (last && event.workflowId !== last.workflowId)) return;
     last = event;
     if (event.source === 'workflow' && event.data?.status) return; // terminal, released on close
@@ -146,7 +142,8 @@ export function observe(child, card) {
       if (cancelling && result.status !== 'cancelled') {
         result = { status: 'cancelled', reason: 'user_interrupt', abortedReason: 'user_interrupt',
           workflowId: result.workflowId, stage: result.stage, roundsUsed: result.roundsUsed, changedFiles: result.changedFiles,
-          durationMs: result.durationMs, metrics: result.metrics, usage: result.usage };
+          durationMs: result.durationMs, metrics: result.metrics, usage: result.usage,
+          checks: result.checks, testReportGap: result.testReportGap };
       }
       resolve({ code, result });
     }

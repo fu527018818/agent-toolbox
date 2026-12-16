@@ -8,7 +8,7 @@ export function isModelAtCapacityText(text) {
   return typeof text === 'string' && (capacityNotice.test(text) || limitNotice.test(text) || http429.test(text));
 }
 
-// SDK exceptions and structured Worker errors can also be short error codes.
+// Provider exceptions and structured Worker errors can also be short error codes.
 export function isCapacityError(message) {
   return isModelAtCapacityText(message) || /(?:^|[\s:(])(?:quota|rate[ _-]limit|usage limit|429)(?=$|[\s:).,!])/i.test(message);
 }
