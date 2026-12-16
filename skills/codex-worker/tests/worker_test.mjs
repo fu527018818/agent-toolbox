@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { resolveCodexBin } from '../scripts/resolve-codex.mjs';
 import {
   WORKER_PREAMBLE,
   buildCodexInvocation,
@@ -11,6 +12,65 @@ import {
   readExistingDeveloperInstructions,
   runCodex
 } from '../scripts/run-codex.mjs';
+
+test('Codex command names and overrides remain unchanged outside Windows', () => {
+  assert.equal(resolveCodexBin({}, { platform: 'linux' }), 'codex');
+  assert.equal(resolveCodexBin({ CODEX_BIN: './local-cli' }, { platform: 'darwin' }), './local-cli');
+});
+
+test('Windows resolves explicit CLI and executable PATH entries before Desktop', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-path-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const dir = path.join(cwd, 'real cli');
+  await fs.mkdir(dir);
+  await fs.writeFile(path.join(cwd, 'codex.cmd'), '');
+  const exe = path.join(dir, 'codex.exe');
+  const local = path.join(cwd, 'custom.exe');
+  await fs.writeFile(exe, '');
+  await fs.writeFile(local, '');
+  const env = { Path: cwd + ';"' + dir + '"' };
+  let probes = 0;
+  const opts = { platform: 'win32', cwd, windowsAppsDir: cwd, probe() { probes++; return { status: 1 }; } };
+  assert.equal(resolveCodexBin({ ...env, CODEX_BIN: './custom.exe' }, opts), local);
+  assert.equal(resolveCodexBin({ ...env, CODEX_BIN: '"' + local + '"' }, opts), local);
+  assert.equal(resolveCodexBin({ ...env, CODEX_BIN: 'custom' }, opts), local);
+  assert.throws(() => resolveCodexBin({ ...env, CODEX_BIN: 'missing.exe' }, opts), /configured.*CODEX_BIN/);
+  assert.equal(resolveCodexBin(env, opts), exe);
+  assert.equal(probes, 0);
+});
+
+test('Windows skips .cmd shims, prefers the registered package and falls back by numeric version', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-desktop-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const env = { PATH: cwd };
+  await fs.writeFile(path.join(cwd, 'codex.cmd'), '');
+  async function install(version) {
+    const pkg = path.join(cwd, 'OpenAI.Codex_' + version + '_x64__test');
+    const exe = path.join(pkg, 'app', 'resources', 'codex.exe');
+    await fs.mkdir(path.dirname(exe), { recursive: true });
+    await fs.writeFile(exe, '');
+    return { pkg, exe };
+  }
+  const registered = await install('1.9.0.0');
+  const latest = await install('1.10.0.0');
+  await fs.mkdir(path.join(cwd, 'OpenAI.Codex_1.11.0.0_x64__test'));
+  let query;
+  const opts = { platform: 'win32', cwd, windowsAppsDir: cwd, probe(...args) {
+    query = args;
+    return { status: 0, stdout: cwd + '\r\n' + registered.pkg + '\r\n' };
+  } };
+  assert.equal(resolveCodexBin(env, opts), registered.exe);
+  assert.ok(path.win32.isAbsolute(query[0]));
+  assert.match(query[1].at(-1), /Get-AppxPackage -Name OpenAI\.Codex/);
+  assert.ok(query[2].windowsHide && query[2].timeout > 0);
+  opts.probe = () => ({ status: null, error: new Error('timeout') });
+  assert.equal(resolveCodexBin(env, opts), latest.exe);
+  opts.probe = () => { throw new Error('unavailable'); };
+  assert.equal(resolveCodexBin(env, opts), latest.exe);
+  opts.windowsAppsDir = latest.exe; // directory listing is unavailable
+  await fs.writeFile(path.join(cwd, 'codex.exe'), '');
+  assert.throws(() => resolveCodexBin({ PATH: '.' }, opts), /CODEX_BIN.*Codex Desktop/);
+});
 
 test('discoverConfigSuppressions finds plugins and mcp servers without touching config.toml', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-cfg-'));
@@ -66,7 +126,7 @@ test('readExistingDeveloperInstructions parses top-level TOML strings and ignore
 
 test('buildCodexInvocation enables non-recursive skills by default and supports keepSkills: false isolation', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-inv-'));
-  const env = { ...process.env, CODEX_HOME: tmp };
+  const env = { ...process.env, CODEX_HOME: tmp, CODEX_BIN: process.execPath };
   const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="codex-gemini-workflow",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
   try {
     await fs.writeFile(path.join(tmp, 'config.toml'), [
@@ -84,6 +144,7 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
     };
 
     const analyze = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.' }, env);
+    assert.equal(analyze.command, process.execPath);
     assert.equal(analyze.effort, 'medium');
     assert.equal(analyze.persist, false);
     assert.equal(analyze.capacityThreshold, 2);

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { resolveCodexBin } from './resolve-codex.mjs';
 import { parseTranscript } from '../../../shared/worker/result.mjs';
 import { normalizeRequest } from '../../../shared/worker/request.mjs';
 import { buildPrompt, buildWorkerPreamble } from '../../../shared/worker/prompt.mjs';
@@ -175,7 +176,7 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   if (stdinPrompt !== null) args.push('-');
 
   return {
-    command: env.CODEX_BIN || 'codex',
+    command: resolveCodexBin(env, { cwd }),
     args,
     cwd,
     mode,

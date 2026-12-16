@@ -26,7 +26,7 @@ const { runCodex } = await import('../skills/codex-worker/scripts/run-codex.mjs'
 const { runGemini } = await import('../skills/codex-gemini-workflow/worker/run-gemini.mjs');
 const { acquireSlot } = await import('../shared/worker/state.mjs');
 const { buildWorkerPreamble } = await import('../shared/worker/prompt.mjs');
-const env = { ...process.env, CODEX_HOME: fixture };
+const env = { ...process.env, CODEX_HOME: fixture, CODEX_BIN: process.execPath };
 const common = { cwd: fixture, prompt: 'Check behavior.' };
 
 function mock(events, code = 0, onStart) {

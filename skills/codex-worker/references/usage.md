@@ -2,6 +2,8 @@
 
 `scripts/run-codex.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. It invokes the local `codex` CLI (`CODEX_BIN` overrides the executable name).
 
+On Windows the Worker resolves an absolute executable path before spawning. An explicit `CODEX_BIN` takes priority. Otherwise it checks absolute PATH entries for `codex.exe`, then the current user's registered Codex Desktop package, then installed versions in WindowsApps, newest first. A `codex.cmd` shim alone does not count. If automatic discovery fails, set `CODEX_BIN` to the full path of the executable. An invalid override fails without silently switching installations.
+
 Run `node scripts/run-codex.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
 
 ## Stop and cancellation
