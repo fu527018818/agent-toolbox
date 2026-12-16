@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expectsCleanExit, important, terminalStatuses, terminalType } from './events.mjs';
 import { createProgress } from './progress.mjs';
-export { snapshot } from './workspace.mjs';
+export { snapshot, workspace } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
 
@@ -17,7 +17,11 @@ export function launch(requestMeta, task, { card = true } = {}) {
   const child = spawn('node', [cli, '--desktop', '--codex-turn', threadId, turnId], {
     cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc']
   });
-  const run = observe(child, card ? createProgress(threadId, task.baseline?.root ?? task.cwd) : undefined);
+  const roots = [task.baseline?.root ?? task.cwd];
+  if (Array.isArray(task.additionalWorkspaces)) {
+    for (const scope of task.additionalWorkspaces) roots.push(scope?.baseline?.root);
+  }
+  const run = observe(child, card ? createProgress(threadId, roots) : undefined);
   child.stdin.end(input, 'utf8');
   return run;
 }

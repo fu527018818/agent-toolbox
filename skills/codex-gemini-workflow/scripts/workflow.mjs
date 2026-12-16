@@ -158,7 +158,7 @@ export async function runWorkflow(input, options = {}) {
       stop(isCapacityError(cause?.message) ? 'model_at_capacity' : 'failed', cause?.message ?? String(cause), runtime.last.feedback);
     return finish({ ...runtime.last, ...failure }, { rescan: true });
   } finally {
-    runtime.lease?.release();
+    for (const lease of runtime.leases ?? []) lease.release();
   }
 }
 

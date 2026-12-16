@@ -1,3 +1,5 @@
+import { causes, operations, planTitle, sourceName } from './activity.mjs';
+
 // Keep only public activity fields. File labels originate in the Worker's workspace filter.
 function numbers(value, keys) {
   return Object.fromEntries(keys.filter(key => Number.isSafeInteger(value?.[key]) && value[key] >= 0)
@@ -43,8 +45,25 @@ export function activityData(value) {
   const data = counters(value);
   if (['command_execution', 'mcp_tool_call', 'web_search', 'read', 'edit', 'search',
     'command', 'test', 'steps', 'other'].includes(value.tool)) data.tool = value.tool;
-  if (['read', 'edit'].includes(data.tool) && typeof value.file === 'string' &&
-      /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,83}$/u.test(value.file)) data.file = value.file;
+  if (['read', 'edit', 'search'].includes(data.tool) && sourceName(value.file)) data.file = value.file;
+  if (data.tool && typeof value.operation === 'string' && Object.hasOwn(operations, value.operation)) data.operation = value.operation;
+  if (data.tool && typeof value.cause === 'string' && Object.hasOwn(causes, value.cause)) data.cause = value.cause;
+  if (data.tool && Number.isSafeInteger(value.exitCode)) data.exitCode = value.exitCode;
+  if (data.tool === 'search') Object.assign(data, numbers(value, ['matches']));
+  if (data.tool === 'steps') {
+    Object.assign(data, numbers(value, ['planTotal', 'planDone']));
+    const focus = planTitle(value.focus);
+    if (focus) data.focus = focus;
+    if (Array.isArray(value.plan) && value.plan.length <= 6 && value.plan.every(item =>
+      ['active', 'pending', 'done'].includes(item?.state) &&
+      (planTitle(item.title) || (typeof item.operation === 'string' && Object.hasOwn(operations, item.operation))))) {
+      data.plan = value.plan.map(({ state, title, operation }) =>
+        planTitle(title) ? { state, title: planTitle(title) } : { state, operation });
+    }
+  }
+  if (data.tool && Array.isArray(value.recovered)) {
+    data.recovered = value.recovered.filter(id => Number.isSafeInteger(id) && id >= 0).slice(-8);
+  }
   if (Number.isSafeInteger(value.step) && value.step >= 0) data.step = value.step;
   if (['in_progress', 'completed', 'failed'].includes(value.status)) data.status = value.status;
   return data;

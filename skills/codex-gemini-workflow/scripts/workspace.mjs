@@ -52,12 +52,64 @@ export function snapshot(cwd) {
 
 const key = file => process.platform === 'win32' ? file.toLowerCase() : file;
 
+// A scope always carries its own snapshot. Only the desktop selects additional projects.
+export function workspace(cwd, allowedPaths, excludedPaths = []) {
+  if (!path.isAbsolute(cwd)) throw new Error('Expected absolute cwd.');
+  cwd = fs.realpathSync.native(cwd);
+  return { cwd, allowedPaths, excludedPaths, baseline: snapshot(cwd) };
+}
+
+export const workspaces = task => [task, ...(task.additionalWorkspaces ?? [])];
+export const workspaceRoots = task => workspaces(task).map(scope => scope.baseline.root);
+export const workspaceDigest = snapshots => digest(snapshots.length === 1 ? snapshots[0] : snapshots);
+const portable = file => file.replaceAll('\\', '/');
+
+export function validScopes(task) {
+  const scopes = workspaces(task);
+  if (!scopes.some(scope => scope.allowedPaths.length)) return false;
+  for (const scope of scopes) {
+    if (![...scope.allowedPaths, ...scope.excludedPaths].every(rule => rule === '.' || relativeFile(rule))) return false;
+    if (scope !== task && (!path.isAbsolute(scope.cwd) ||
+        key(portable(scope.cwd)) !== key(portable(scope.baseline.root)))) return false;
+  }
+  // Overlapping Git roots would give a file two possible permission rules and change identities.
+  const roots = workspaceRoots(task).map(root => key(path.resolve(root)) + path.sep);
+  return roots.every((root, index) => !roots.some((other, i) => i !== index && root.startsWith(other)));
+}
+
+// The primary repo keeps the legacy relative names. Only an explicitly listed downstream
+// project may use absolute names. Check the unnormalised suffix so '..' cannot change scope.
+export function projectPath(task, scope, file) {
+  return scope === task ? file : portable(path.join(scope.cwd, file));
+}
+
+export function additionalContext(task) {
+  return task.additionalWorkspaces?.map(({ cwd, allowedPaths, excludedPaths, baseline }) => ({
+    cwd: portable(cwd), allowedPaths, excludedPaths, protectedFiles: baseline.files.map(item => item.path)
+  }));
+}
+
+export const pathInstructions = 'Use forward slashes. For the main project report paths relative to cwd. ' +
+  'For additionalWorkspaces use absolute paths in plans, file lists and review evidence. ' +
+  'Each project has its own relative allowedPaths, excludedPaths and protectedFiles. Empty allowedPaths means read-only. ' +
+  'Inspect Git changes and applicable AGENTS.md separately in each project.';
+
 export function relativeFile(file) {
   return Boolean(file) && !/[\\:*?"<>|\0]/.test(file) &&
     file.split('/').every(part => part && !/[. ]$/.test(part) && key(part) !== '.git');
 }
 
 export function allowed(task, file) {
+  if (path.isAbsolute(file)) {
+    const name = portable(file);
+    const scope = task.additionalWorkspaces?.find(item => key(name).startsWith(key(portable(item.cwd)) + '/'));
+    if (!scope) return false;
+    return allowedIn(scope, name.slice(scope.cwd.length + 1));
+  }
+  return allowedIn(task, file);
+}
+
+function allowedIn(task, file) {
   if (!relativeFile(file)) return false;
   const name = key(file);
   const contains = rule => rule === '.' || name === key(rule) || name.startsWith(key(rule) + '/');
@@ -74,15 +126,26 @@ export function allowed(task, file) {
 
 export function inspectWorkspace(runtime) {
   const { task } = runtime;
-  const now = snapshot(task.cwd);
-  const expected = digest(now);
+  const scopes = workspaces(task);
+  const snapshots = scopes.map(scope => snapshot(scope.cwd));
+  const expected = workspaceDigest(snapshots);
   // Read-only tasks have no desktop-supplied baseline. Any delta conflicts.
-  const before = task.baseline ?? (runtime.readBaseline ??= now);
-  if (before === now) return { changedFiles: [], conflicts: [], expected };
-  const prior = new Map(before.files.map(item => [item.path, item.hash]));
-  const current = new Map(now.files.map(item => [item.path, item.hash]));
-  const changedFiles = [...new Set([...prior.keys(), ...current.keys()])].filter(file => prior.get(file) !== current.get(file));
-  const conflicts = changedFiles.filter(file => !task.baseline || !allowed(task, file));
-  if (before.root !== now.root || before.head !== now.head || before.branch !== now.branch) conflicts.push('Git HEAD');
+  const changedFiles = [], conflicts = [];
+  for (const [index, scope] of scopes.entries()) {
+    const now = snapshots[index];
+    const before = scope.baseline ?? (runtime.readBaseline ??= now);
+    if (before === now) continue;
+    const prior = new Map(before.files.map(item => [item.path, item.hash]));
+    const current = new Map(now.files.map(item => [item.path, item.hash]));
+    for (const file of new Set([...prior.keys(), ...current.keys()])) {
+      if (prior.get(file) === current.get(file)) continue;
+      const name = projectPath(task, scope, file);
+      changedFiles.push(name);
+      if (!scope.baseline || !allowedIn(scope, file)) conflicts.push(name);
+    }
+    if (before.root !== now.root || before.head !== now.head || before.branch !== now.branch) {
+      conflicts.push(projectPath(task, scope, 'Git HEAD'));
+    }
+  }
   return { changedFiles, conflicts, expected };
 }

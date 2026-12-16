@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { workerRequest } from '../scripts/gemini.mjs';
 import { finished } from 'node:stream/promises';
 import { alive, until } from '../../../tests/windows-worker-fixture.mjs';
-import { snapshot, launch } from '../scripts/desktop.mjs';
+import { snapshot, launch, workspace } from '../scripts/desktop.mjs';
 import { progressDirectory, readProgress } from '../scripts/progress.mjs';
 
 const windows = { skip: process.platform !== 'win32', timeout: 45000 };
@@ -87,14 +87,34 @@ function fixture(t) {
   return { cwd, thread, start, begin, records, task, progress, env: { ...process.env, ...env } };
 }
 
+test('both Windows transports pass the authorized downstream repo to AGY and retain it on rework', windows, async t => {
+  for (const mode of ['delegate', 'collaborate']) {
+    const a = fixture(t), b = fixture(t);
+    const name = mode === 'delegate' ? 'other.txt' : 'hello.txt';
+    const extra = workspace(b.cwd, [name]);
+    const task = { ...a.task, mode, allowedPaths: [], additionalWorkspaces: [extra] };
+    const result = await a.start(task, { REWORK: '1' });
+    assert.equal(result.status, mode === 'delegate' ? 'completed' : 'ready_for_acceptance', result.reason);
+    assert.deepEqual(result.changedFiles, [extra.cwd.replaceAll('\\', '/') + '/' + name]);
+    assert.equal(fs.readFileSync(path.join(b.cwd, name), 'utf8'), mode === 'delegate' ? 'Hello' : 'Hello again');
+    assert.deepEqual(snapshot(a.cwd), task.baseline);
+    if (mode === 'collaborate') {
+      const signed = await a.start({ ...task, resume: { ...result.pause, ...evidence } }, { NO_MODELS: '1' });
+      assert.equal(signed.status, 'accepted');
+    }
+  }
+});
+
 test('live cards keep read-only and collaborative work separate, then update the original card at acceptance', windows, async t => {
   const a = fixture(t), b = fixture(t);
   const analyze = a.begin({ mode: 'delegate', action: 'analyze', goal: 'PRIVATE', cwd: a.cwd }, { CARD_TEST: '1' });
   const edit = b.begin(b.task, { CARD_TEST: '1700' });
-  await until(() => edit.cardId && b.progress(edit)?.recent.some(row => row.text === '进行中' && row.label === '测试'));
+  await until(() => edit.cardId && b.progress(edit)?.recent.some(row => row.text === '正在运行 Node.js 测试'));
   const snapshot = b.progress(edit);
   assert.equal(snapshot.status, 'running');
   assert.equal(snapshot.files, null);
+  assert.equal(snapshot.steps.find(step => step.state === 'active').active, '运行 Node.js 测试');
+  assert.deepEqual(snapshot.steps.slice(0, 3).map(step => step.state), ['done', 'done', 'active']);
   assert.equal(snapshot.recent.filter(row => row.label === '阅读').length, 1);
   assert.ok(snapshot.recent.some(row => row.label === '编辑' && row.text.includes('entry.ts')));
   assert.equal((await analyze.finished).result.status, 'completed');
@@ -109,6 +129,8 @@ test('live cards keep read-only and collaborative work separate, then update the
   const paused = b.progress(edit);
   assert.equal(first.status, 'ready_for_acceptance');
   assert.equal(paused.status, first.status);
+  assert.equal(paused.steps.at(-1).state, 'waiting');
+  assert.ok(paused.steps.slice(0, -1).every(step => step.state === 'done'));
   assert.ok(paused.recent.some(row => row.text === '核对验收条件'));
   assert.equal(paused.calls, 5);
   assert.deepEqual(paused.checks, { total: 1, failed: 0 });
@@ -119,6 +141,7 @@ test('live cards keep read-only and collaborative work separate, then update the
   assert.equal((await accepted.finished).result.status, 'accepted');
   assert.equal(accepted.cardId, edit.cardId);
   assert.equal(b.progress(edit).status, 'accepted');
+  assert.ok(b.progress(edit).steps.every(step => step.state === 'done'));
   assert.equal(b.progress(edit).calls, 5);
   assert.equal((await accept().finished).result.reason, 'stale_continuation');
   assert.equal(b.progress(edit).status, 'accepted');

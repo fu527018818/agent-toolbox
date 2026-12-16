@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { main, isMainEntry } from '../../../shared/worker/cli.mjs';
 import { runWorker } from '../../../shared/worker/runtime.mjs';
 import { geminiAdapter } from './gemini-adapter.mjs';
@@ -15,7 +17,7 @@ export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } =
   const adapter = options.progress && options.workflowMode === 'delegate' ? {
     ...geminiAdapter,
     consume: (result, event) => geminiAdapter.consume(result, event, data =>
-      process.stderr.write(JSON.stringify({ provider: 'gemini', ...data }) + '\n'), options.cwd)
+      process.stderr.write(JSON.stringify({ provider: 'gemini', ...data }) + '\n'), options.cwd, options.addDir)
   } : geminiAdapter;
   return runWorker(adapter, options, env, { spawnFn, bindTurn });
 }
@@ -23,11 +25,17 @@ export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } =
 function validateRequest(options) {
   const { workflowMode = 'collaborate', taskAction = 'execute', mode, readOnly } = options;
   const writable = taskAction === 'execute';
+  const dirs = options.addDir;
+  if (dirs !== undefined && (!writable || !Array.isArray(dirs) || !dirs.length ||
+      dirs.some(dir => typeof dir !== 'string' || !path.isAbsolute(dir) ||
+        path.relative(fs.realpathSync.native(dir), dir) || !fs.existsSync(path.join(dir, '.git'))))) {
+    throw new Error('Invalid additional workspace.');
+  }
   if (!['delegate', 'collaborate'].includes(workflowMode) ||
       !(writable || (workflowMode === 'delegate' && ['analyze', 'review'].includes(taskAction))) ||
       ![taskAction, 'resume'].includes(mode) || readOnly !== !writable ||
       options.keepSkills !== true || options.rawPrompt !== false || options.sandbox === false ||
-      options.keepMcp || options.addDir || options.allowCommands) {
+      options.keepMcp || options.allowCommands) {
     throw new Error('Invalid read-only or writable workflow request.');
   }
 }

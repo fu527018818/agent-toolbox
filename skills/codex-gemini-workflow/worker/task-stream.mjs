@@ -52,7 +52,8 @@ export function serveTask(validateRequest) {
       }
       session = id;
     }
-    const error = geminiAdapter.consume(result, event, data => send({ type: 'activity', ...data }), active.invocation.cwd);
+    const error = geminiAdapter.consume(result, event, data => send({ type: 'activity', ...data }),
+      active.invocation.cwd, active.invocation.addDir);
     active.complete = result.completed;
     return error;
   }

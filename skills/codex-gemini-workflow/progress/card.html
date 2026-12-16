@@ -14,67 +14,96 @@ body{color-scheme:light dark}
 :root[data-theme=dark] body{color-scheme:dark}
 :root[data-theme=light] body{color-scheme:light}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;color:var(--fg);font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+#card{--pad:16px;border-radius:14px;border:1px solid var(--line);background:var(--paper);overflow:hidden}
 summary,button{cursor:pointer;font:inherit;color:inherit}
-button{background:transparent;padding:3px 9px;border:1px solid var(--line);border-radius:7px;font-size:12px}
-:is(summary,button):focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
-details{border-radius:13px;border:1px solid var(--line);background:var(--paper);overflow:hidden}
-summary{list-style:none;display:flex;gap:8px;align-items:center;padding:12px 14px}
+summary{display:flex;align-items:center;gap:8px;list-style:none;padding:11px var(--pad)}
 summary::-webkit-details-marker{display:none}
 summary:hover,button:hover{background:var(--soft)}
-.brand{display:flex;gap:5px;align-items:center;font-size:15px;font-weight:620}
+:is(summary,button):focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+summary::after{content:"";width:6px;height:6px;border:solid var(--dim);border-width:0 1.5px 1.5px 0;flex:none;
+  transform:rotate(-45deg);margin:0 3px 0 1px}
+[open]>summary::after{transform:rotate(45deg);margin-bottom:3px}
+#card>summary{flex-wrap:wrap;gap:5px 10px}
+.brand{display:flex;gap:6px;align-items:center;font-size:15px;font-weight:620;white-space:nowrap}
 .mark{width:18px;height:18px;color:var(--accent)}
-.chev{width:15px;height:15px;color:var(--dim);flex:none;transform:rotate(-90deg)}
-[open] .chev{transform:none}
-.name{font-size:13px;color:var(--dim);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.state{color:var(--accent);margin-left:auto;display:flex;gap:6px;align-items:center;font-size:13px;white-space:nowrap}
-.state::before{display:block;content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
-.done .state{color:var(--good)}
-.warning .state,.error,.failed span,.failed b{color:var(--alert)}
-time,strong{font-family:Consolas,"SFMono-Regular",monospace;font-variant-numeric:tabular-nums}
-time{font-size:13px;color:var(--dim)}
-section{margin:0 15px;border-top:1px solid var(--line)}
-header,footer{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:10px 0;font-size:12px;color:var(--dim)}
-header b{font-weight:600;font-size:13px;color:var(--fg)}
-button{margin-left:auto}
-ol{padding:0;margin:0 0 9px;list-style:none;max-height:236px;overflow:auto}
-li{display:grid;grid-template-columns:46px 13px 50px 1fr;gap:5px;align-items:start;position:relative;padding:4px 0;font-size:13px;color:var(--dim)}
-li i{width:7px;height:7px;margin:7px auto 0;background:var(--line);border-radius:50%}
-li:not(:last-child)::after{content:"";position:absolute;left:57px;top:19px;height:calc(100% - 10px);width:1px;background:var(--line)}
-li b{font-weight:500}
-li:first-child{color:var(--fg)}
-li:first-child i{background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
-.done li:first-child i{background:var(--good)}
-li.failed i,li:first-child.failed i{background:var(--alert)}
-li span{overflow-wrap:anywhere}
-li small{font-size:11px;color:var(--dim);margin-left:6px}
-footer{border-top:1px solid var(--line)}
-strong{font-size:14px;color:var(--fg);font-weight:500}
-#message{margin:0;font-size:12px;color:var(--alert)}
-#message:not(:empty){padding:5px 0 12px}
+.state{color:var(--accent);font-size:13px;overflow-wrap:anywhere}
+.done .state,.resolved{color:var(--good)}
+.warning .state,.warning #notice,.failed,#message,#issues>summary{color:var(--alert)}
+.elapsed{margin-left:auto;font-size:12px;color:var(--dim);white-space:nowrap}
+time{font:13px/1.55 Consolas,"SFMono-Regular",monospace;font-variant-numeric:tabular-nums;color:var(--dim)}
+section{margin:0 var(--pad)}
+p{margin:0;overflow-wrap:anywhere}
+#message:not(:empty),#notice:not(:empty){padding:0 0 9px;font-size:13px}
+#notice{color:var(--dim)}
+ol{padding:0;margin:0;list-style:none}
+li{overflow-wrap:anywhere}
+#steps{padding:1px 0 11px}
+#steps:empty,#metrics:empty{display:none}
+#steps li{position:relative;padding:3px 0 3px 26px;color:var(--dim)}
+#steps li:not(:last-child)::after{content:"";position:absolute;left:8px;top:22px;bottom:-6px;width:1px;background:var(--line)}
+#steps i{position:absolute;left:4px;top:9px;width:9px;height:9px;border:1.4px solid currentColor;border-radius:50%}
+#steps .done{color:var(--fg)}
+#steps .done i{width:6px;height:11px;top:7px;left:6px;border:solid var(--good);border-width:0 2px 2px 0;border-radius:0;transform:rotate(45deg)}
+#steps :is(.active,.waiting){color:var(--accent);font-weight:600}
+#steps :is(.active,.waiting) i{background:currentColor;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 12%,transparent)}
+#steps .blocked,#steps .stopped{color:var(--alert)}
+#steps :is(.blocked,.stopped) i{background:currentColor;border-radius:2px}
+small{font-size:12px;color:var(--dim);font-weight:400}
+#steps small{margin-left:9px}
+#metrics,header{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;font-size:12px;color:var(--dim)}
+#metrics{padding:0 0 10px}
+header{border-top:1px solid var(--line);padding:9px 0 5px}
+h2{margin:0 auto 0 0;color:var(--fg);font-weight:600;font-size:13px}
+button{background:transparent;padding:4px 7px;margin-right:-6px;border:0;border-radius:5px;color:var(--accent)}
+#recent{padding-bottom:10px}
+#recent li,#issues li,#log li{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 12px;
+  align-items:baseline;font-size:13px;padding:3px 0}
+#recent li:not(.failed):not(:first-child){color:var(--dim)}
+#issues,#log{border-top:1px solid var(--line);font-size:13px}
+aside summary{padding:10px var(--pad)}
+aside summary small{margin-left:auto}
+aside summary small,#log summary{white-space:nowrap}
+aside ol{max-height:220px;overflow:auto;padding:0 var(--pad) 9px}
+aside p{font-size:12px;color:var(--dim);padding:0 var(--pad) 9px}
+aside li small{display:block;margin:2px 0}
+#issues svg{width:16px;height:16px;flex:none}
+#log summary{color:var(--dim)}
 #note{font-size:13px;color:var(--dim)}
 @media(max-width:410px){
-  summary{padding:11px 8px;gap:5px}.name{display:none}.brand{font-size:14px}.mark{width:15px}
-  section{margin:0 9px}header,footer{gap:6px 10px}li{font-size:12px;grid-template-columns:46px 13px 43px 1fr}
+  #card{--pad:12px}
+  #card>summary{gap:4px 7px}.brand{font-size:14px}
+  .elapsed span{display:none}
+  .state{order:1;width:100%;padding-left:24px}
+  header{gap:5px 8px}
 }
-@media(max-width:270px){summary time{display:none}}
+@media(max-width:300px){#fresh{display:none}#card{--pad:9px}aside summary{flex-wrap:wrap}}
 </style>
 <div id="note" role="status">正在读取进度…</div>
-<details hidden>
+<details id="card" open hidden>
  <summary>
-  <svg class="chev" viewBox="0 0 16 16" fill="none"><path d="m3 6 5 5 5-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-  <span class="brand"><svg class="mark" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C13 7 17 11 24 12C17 13 13 17 12 24C11 17 7 13 0 12C7 11 11 7 12 0"/></svg>Gemini</span>
-  <span class="name"></span><span class="state"></span><time></time>
+  <span class="brand"><svg aria-hidden="true" class="mark" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C13 7 17 11 24 12C17 13 13 17 12 24C11 17 7 13 0 12C7 11 11 7 12 0"/></svg>Gemini <span id="name"></span></span>
+  <span class="state" role="status"></span><span class="elapsed"><span>已用时 </span><time></time></span>
  </summary>
  <section>
-  <header><b>最近活动</b><span id="round"></span><span id="fresh"></span><button type="button">刷新</button></header>
-  <ol></ol>
-  <footer>
-   <span>工具调用 <strong id="calls"></strong></span><span>异常 <strong id="failures"></strong></span>
-   <span>变更文件 <strong id="files"></strong></span><span id="checks"></span>
-  </footer>
   <p role="status" id="message"></p>
+  <p role="status" id="notice"></p>
+  <ol id="steps" aria-label="任务步骤"></ol>
+  <div id="metrics"></div>
+  <header><h2>最近活动</h2><span id="round"></span><span id="fresh"></span><button type="button">刷新</button></header>
+  <ol id="recent"></ol>
  </section>
+ <aside>
+  <details id="issues" hidden>
+   <summary><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.6 3a1.6 1.6 0 0 1 2.8 0l7 12a1.6 1.6 0 0 1-1.4 2.4H3a1.6 1.6 0 0 1-1.4-2.4zM10 7v4m0 3v.2"/></svg><span></span><small>查看详情</small></summary>
+   <ol></ol><p></p>
+  </details>
+  <details id="log">
+   <summary>原始工具日志<small></small></summary>
+   <p></p><ol></ol>
+  </details>
+ </aside>
 </details>
 <script>/* bundle */</script>
 </html>

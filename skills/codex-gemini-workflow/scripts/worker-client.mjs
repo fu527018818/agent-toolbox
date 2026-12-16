@@ -2,10 +2,16 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { digest } from './workspace.mjs';
 
 export const workerCli = fs.realpathSync(fileURLToPath(new URL('../worker/run-gemini.mjs', import.meta.url)));
+
+function verifyDirectories(request, task) {
+  const expected = task?.authorized && task.action === 'execute' ? task.additionalWorkspaces?.map(scope => scope.cwd) : undefined;
+  if (!isDeepStrictEqual(request.addDir, expected)) throw new Error('Gemini workspace scope changed.');
+}
 
 function spawnWorker(cli, cwd, { threadId, turnId, signal }, stdio) {
   if (process.env.CODEX_GEMINI_CHILD) throw new Error('Workflow children cannot delegate.');
@@ -22,6 +28,7 @@ function spawnWorker(cli, cwd, { threadId, turnId, signal }, stdio) {
 // owns its descendants, so killing this one process closes its private job.
 export function runWorkerOnce(request, context, cli = workerCli) {
   const { signal, activity, stderr } = context;
+  verifyDirectories(request, context.task);
   const child = spawnWorker(cli, request.cwd, context, 'pipe');
   return new Promise((resolve, reject) => {
     let stdout = '', error;
@@ -91,6 +98,7 @@ export function createGeminiTask(binding) {
 
   function run(request, { task, round, activity, threadId, turnId }) {
     signal.throwIfAborted();
+    verifyDirectories(request, task);
     if (pending || closing || closed || threadId !== binding.threadId || turnId !== binding.turnId ||
         task.mode !== 'collaborate' || task.action !== 'execute' || request.cwd !== task.cwd ||
         !task.authorized || (scope && scope !== digest(task))) throw new Error('Gemini task changed or unavailable.');
