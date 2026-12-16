@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
-import { counters } from './events.mjs';
 import { digest } from './workspace.mjs';
 
 export const workerCli = fs.realpathSync(fileURLToPath(new URL('../worker/run-gemini.mjs', import.meta.url)));
@@ -34,7 +33,7 @@ export function runWorkerOnce(request, context, cli = workerCli) {
       if (!activity) return stderr?.write(line + '\n');
       let value;
       try { value = JSON.parse(line); } catch { return; }
-      if (value?.provider === 'gemini' && !signal.aborted) activity(counters(value));
+      if (value?.provider === 'gemini' && !signal.aborted) activity(value);
     });
     lines.on('error', cause => { error ??= cause; cancel(); });
     child.on('error', cause => { error = cause; });
@@ -57,17 +56,11 @@ export function runWorkerOnce(request, context, cli = workerCli) {
 export function createGeminiTask(binding) {
   const { signal, fail } = binding;
   const stopped = Promise.withResolvers();
-  let child, pending, scope, closing = false, closed = false, exitCode, deadline;
+  let child, pending, scope, closing = false, closed = false, exitCode, cancelTimer;
 
   function send(message) {
     if (!child.connected) return fail(new Error('Gemini Worker disconnected.'));
     child.send(message, error => { if (error && !closed) fail(error); });
-  }
-  function boundShutdown(ms) {
-    clearTimeout(deadline);
-    deadline = setTimeout(() => {
-      if (!closed) child.kill();
-    }, ms);
   }
   function cancel() {
     pending?.reject(signal.reason);
@@ -75,7 +68,10 @@ export function createGeminiTask(binding) {
     if (closed) return;
     if (child.connected) child.send({ type: 'cancel' }, error => { if (error && !closed) child.kill(); });
     else child.kill();
-    boundShutdown(1000);
+    // Only an abort may force termination. Normal shutdown waits for close.
+    cancelTimer = setTimeout(() => {
+      if (!closed) child.kill();
+    }, 1000);
   }
 
   function receive(message) {
@@ -86,7 +82,7 @@ export function createGeminiTask(binding) {
       return;
     }
     if (!pending || pending.round !== message?.round) return fail(new Error('Unexpected Gemini Worker response.'));
-    if (message.type === 'activity') return pending.activity(counters(message));
+    if (message.type === 'activity') return pending.activity(message);
     if (message.type !== 'result' || !message.result) return fail(new Error('Invalid Gemini Worker result.'));
     const { resolve } = pending;
     pending = undefined;
@@ -109,7 +105,7 @@ export function createGeminiTask(binding) {
       });
       child.once('close', code => {
         closed = true;
-        clearTimeout(deadline);
+        clearTimeout(cancelTimer);
         signal.removeEventListener('abort', cancel);
         if ((exitCode !== 0 || code !== 0) && !signal.aborted) fail(new Error('Unexpected Worker exit (' + code + ').'));
         pending?.reject(signal.reason ?? new Error('Missing Gemini result.'));
@@ -127,7 +123,6 @@ export function createGeminiTask(binding) {
     if (!child) return;
     if (!closing && !closed && !signal.aborted) {
       closing = true;
-      boundShutdown(3000);
       send({ type: 'close' });
     }
     return stopped.promise;

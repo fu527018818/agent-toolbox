@@ -12,7 +12,12 @@ export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } =
   if (!options.dryRun && spawnFn === spawnAgy && !isMainEntry(import.meta.url)) {
     throw new Error('Internal Worker only. Use @gemini in Codex App.');
   }
-  return runWorker(geminiAdapter, options, env, { spawnFn, bindTurn });
+  const adapter = options.progress && options.workflowMode === 'delegate' ? {
+    ...geminiAdapter,
+    consume: (result, event) => geminiAdapter.consume(result, event, data =>
+      process.stderr.write(JSON.stringify({ provider: 'gemini', ...data }) + '\n'), options.cwd)
+  } : geminiAdapter;
+  return runWorker(adapter, options, env, { spawnFn, bindTurn });
 }
 
 function validateRequest(options) {

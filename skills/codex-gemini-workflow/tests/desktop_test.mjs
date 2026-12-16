@@ -11,6 +11,7 @@ import { workerRequest } from '../scripts/gemini.mjs';
 import { finished } from 'node:stream/promises';
 import { alive, until } from '../../../tests/windows-worker-fixture.mjs';
 import { snapshot, launch } from '../scripts/desktop.mjs';
+import { progressDirectory, readProgress } from '../scripts/progress.mjs';
 
 const windows = { skip: process.platform !== 'win32', timeout: 45000 };
 const hook = fileURLToPath(new URL('../../claude-consult/scripts/interrupt.mjs', import.meta.url));
@@ -37,6 +38,7 @@ function fixture(t) {
   }
   const env = { NODE_OPTIONS: '--import=' + preload.href, AGY_BIN: 'fixture-agy', AGY_LOG: log, USERPROFILE: tmp, HOME: tmp, CODEX_HOME: tmp,
     CODEX_THREAD_ID: thread, TMP: tmp, TEMP: tmp, TMPDIR: tmp };
+  let directory;
   function begin(task, extra = {}, turn = randomUUID()) {
     const overrides = { ...env, DELEGATE: task.mode === 'delegate' ? task.resume?.taskAction ?? task.action : '', ...extra };
     const meta = { 'x-codex-turn-metadata': { thread_id: overrides.CODEX_THREAD_ID, turn_id: turn } };
@@ -44,6 +46,7 @@ function fixture(t) {
     let run;
     try {
       Object.assign(process.env, overrides);
+      directory = progressDirectory();
       run = launch(meta, task);
     } finally {
       for (const key of Object.keys(overrides)) {
@@ -61,6 +64,15 @@ function fixture(t) {
     const { result } = await run.finished;
     assert.ok(!JSON.stringify(events).includes('private tool'));
     assert.equal(events.at(-1).data.status, result.status);
+    if (run.cardId) {
+      const card = progress(run);
+      assert.equal(card.status, result.status);
+      assert.ok(card.recent.every(row => row.label && row.text && row.owner));
+      assert.equal(card.files, result.changedFiles.length);
+      assert.equal(card.round, result.roundsUsed);
+      if (extra?.FAULT === 'shutdown') assert.equal(card.recent[0].text, 'Gemini 退出异常');
+      if (!task.resume) assert.equal(card.calls, result.metrics.stages.reduce((n, row) => n + (row.toolCalls ?? 0), 0));
+    }
     if (task.mode === 'delegate') {
       assert.ok(events.every(e => e.source !== 'codex-sdk'));
       assert.equal(run.progress()['codex-sdk'], undefined);
@@ -71,8 +83,46 @@ function fixture(t) {
   const task = { mode: 'collaborate', action: 'execute', authorized: true, cwd, goal: 'add greeting',
     decisions: [], allowedPaths: ['hello.txt'], excludedPaths: [], acceptance: ['greeting'],
     checks: ['node test.mjs'], baseline: snapshot(cwd) };
-  return { cwd, thread, start, begin, records, task, env: { ...process.env, ...env } };
+  const progress = run => readProgress(run.cardId, directory);
+  return { cwd, thread, start, begin, records, task, progress, env: { ...process.env, ...env } };
 }
+
+test('live cards keep read-only and collaborative work separate, then update the original card at acceptance', windows, async t => {
+  const a = fixture(t), b = fixture(t);
+  const analyze = a.begin({ mode: 'delegate', action: 'analyze', goal: 'PRIVATE', cwd: a.cwd }, { CARD_TEST: '1' });
+  const edit = b.begin(b.task, { CARD_TEST: '1700' });
+  await until(() => edit.cardId && b.progress(edit)?.recent.some(row => row.text === '进行中' && row.label === '测试'));
+  const snapshot = b.progress(edit);
+  assert.equal(snapshot.status, 'running');
+  assert.equal(snapshot.files, null);
+  assert.equal(snapshot.recent.filter(row => row.label === '阅读').length, 1);
+  assert.ok(snapshot.recent.some(row => row.label === '编辑' && row.text.includes('entry.ts')));
+  assert.equal((await analyze.finished).result.status, 'completed');
+  assert.notEqual(analyze.cardId, edit.cardId);
+  const read = a.progress(analyze);
+  assert.equal(read.calls, 3);
+  assert.equal(read.status, 'completed');
+  assert.ok(read.recent.some(row => row.label === '搜索'));
+  assert.ok(read.recent.some(row => row.label === '阅读'));
+  assert.equal(read.recent.some(row => row.label === '编辑'), false);
+  const first = (await edit.finished).result;
+  const paused = b.progress(edit);
+  assert.equal(first.status, 'ready_for_acceptance');
+  assert.equal(paused.status, first.status);
+  assert.ok(paused.recent.some(row => row.text === '核对验收条件'));
+  assert.equal(paused.calls, 5);
+  assert.deepEqual(paused.checks, { total: 1, failed: 0 });
+  assert.equal(paused.files, 1);
+  assert.doesNotMatch(JSON.stringify([read, snapshot, paused]), /PRIVATE|private tool|gemini-id|hello\.txt|add greeting/);
+  const accept = () => b.begin({ ...b.task, resume: { ...first.pause, ...evidence } }, { NO_MODELS: '1' });
+  const accepted = accept();
+  assert.equal((await accepted.finished).result.status, 'accepted');
+  assert.equal(accepted.cardId, edit.cardId);
+  assert.equal(b.progress(edit).status, 'accepted');
+  assert.equal(b.progress(edit).calls, 5);
+  assert.equal((await accept().finished).result.reason, 'stale_continuation');
+  assert.equal(b.progress(edit).status, 'accepted');
+});
 
 test('desktop accepts once with evidence after an independent review, without another model call', windows, async t => {
   const { start, task } = fixture(t);
@@ -265,12 +315,47 @@ test('both Worker transports distinguish provider throttling from ordinary diagn
   }
 });
 
+test('a slow clean AGY exit still earns a ticket after both processes close', windows, async t => {
+  const { task, begin, records, progress } = fixture(t);
+  const run = begin(task, { FAULT: 'slow-exit', DESCENDANT: '1' });
+  await until(() => records().some(row => row.kind === 'closing'));
+  const { result } = await run.finished;
+  assert.equal(result.status, 'ready_for_acceptance', result.reason);
+  assert.equal(result.worker.exitCode, 0);
+  assert.equal(result.worker.code, 0);
+  assert.ok(result.pause);
+  assert.ok(progress(run).recent.some(row => row.text === '等待 Gemini 退出'));
+  assert.deepEqual(records().map(row => row.kind), ['input', 'review', 'closing']);
+  await reaped(records());
+});
+
+test('a stalled AGY shutdown remains cancellable and cannot publish a ticket', windows, async t => {
+  const { task, begin, records, progress, env } = fixture(t);
+  const run = begin(task, { FAULT: 'stuck', DESCENDANT: '1' });
+  await until(() => records().some(row => row.kind === 'closing'));
+  await until(() => progress(run)?.phase === '等待 Gemini 退出');
+  assert.equal(progress(run).status, 'running');
+  run.cancel();
+  const { result } = await run.finished;
+  assert.equal(result.status, 'cancelled');
+  assert.equal(progress(run).status, 'cancelled');
+  assert.equal(result.pause, undefined);
+  assert.equal(result.continuation, undefined);
+  assert.deepEqual(result.changedFiles, ['hello.txt']);
+  await reaped(records());
+  assert.ok(!fs.readdirSync(env.TMP, { recursive: true }).some(file => file.endsWith('.lock')));
+});
+
 test('uncertain writes, malformed or duplicate results, capacity and failed shutdown cannot issue tickets or replay', windows, async t => {
-  for (const fault of ['partial', 'broken', 'duplicate', 'capacity', 'changed', 'missing', 'stale', 'shutdown', 'stuck']) {
+  for (const fault of ['partial', 'broken', 'duplicate', 'capacity', 'changed', 'missing', 'stale', 'shutdown']) {
     const { task, start, records } = fixture(t);
     const followup = ['changed', 'missing', 'stale'].includes(fault);
     const result = await start(task, { FAULT: fault, REWORK: followup ? '1' : '0', DESCENDANT: '1' });
     assert.equal(result.status, fault === 'capacity' ? 'model_at_capacity' : 'failed', JSON.stringify({ fault, result }));
+    if (fault === 'shutdown') {
+      assert.equal(result.stage, 'shutdown');
+      assert.match(result.reason, /shutdown failed \(7\)/);
+    }
     if (followup) assert.equal(result.reason, fault === 'stale' ? 'Stale AGY result.' : 'missing_or_changed_session');
     assert.equal(result.continuation, undefined, fault);
     assert.equal(result.pause, undefined, fault);
@@ -307,6 +392,8 @@ test('cancelling one desktop task during SDK review leaves the other task runnin
   a.cancel();
   const first = (await a.finished).result;
   assert.equal(first.status, 'cancelled');
+  assert.equal(left.progress(a).status, 'cancelled');
+  assert.equal(right.progress(b).status, 'running');
   assert.equal(first.continuation, undefined);
   assert.deepEqual(first.changedFiles, ['hello.txt']);
   await reaped(left.records());
@@ -315,6 +402,7 @@ test('cancelling one desktop task during SDK review leaves the other task runnin
   b.cancel();
   const second = (await b.finished).result;
   assert.equal(second.status, 'cancelled');
+  assert.equal(right.progress(b).status, 'cancelled');
   assert.equal(first.metrics.agyStarts, 1);
   assert.equal(first.metrics.stages.at(-1).stage, 'review');
   assert.equal(second.metrics.agyStarts, 1);
@@ -322,11 +410,11 @@ test('cancelling one desktop task during SDK review leaves the other task runnin
   await reaped(right.records());
 });
 
-test('desktop IPC disconnect during review cancels the entire bound process tree', windows, async t => {
+async function disconnectDuring(t, fault, phase) {
   const { task, env, thread, records } = fixture(t);
   const child = spawn(process.execPath, [cli, '--desktop', '--codex-turn', thread, randomUUID()], {
     cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
-    env: { ...env, FAULT: 'review-wait', DESCENDANT: '1' }
+    env: { ...env, FAULT: fault, DESCENDANT: '1' }
   });
   t.after(() => { if (child.exitCode === null) child.kill(); });
   let stdout = '';
@@ -334,13 +422,22 @@ test('desktop IPC disconnect during review cancels the entire bound process tree
   const done = new Promise(resolve => child.once('exit', resolve));
   const drained = finished(child.stdout);
   child.stdin.end(JSON.stringify(task));
-  await until(() => records().some(r => r.kind === 'review'));
+  await until(() => records().some(r => r.kind === phase));
   child.disconnect();
   assert.equal(await done, 1, stdout);
   await drained;
-  assert.equal(JSON.parse(stdout).status, 'cancelled');
+  const result = JSON.parse(stdout);
+  assert.equal(result.status, 'cancelled');
+  assert.equal(result.pause, undefined);
+  assert.equal(result.continuation, undefined);
   await reaped(records());
-});
+}
+
+test('desktop IPC disconnect during review cancels the entire bound process tree', windows,
+  t => disconnectDuring(t, 'review-wait', 'review'));
+
+test('desktop IPC disconnect releases a Worker waiting for AGY shutdown', windows,
+  t => disconnectDuring(t, 'stuck', 'closing'));
 
 test('an edit during AGY shutdown invalidates the handoff before a ticket is created', windows, async t => {
   const { task, start, records } = fixture(t);

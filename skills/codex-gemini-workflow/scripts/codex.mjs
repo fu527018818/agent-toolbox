@@ -89,7 +89,7 @@ async function runTurn(thread, prompt, options, activity) {
   if (!thread.runStreamed) return thread.run(prompt, options);
   const started = Date.now();
   let last = started, events = 0, finalResponse, usage, completed = false;
-  const tools = new Set(), failures = new Set();
+  const tools = new Map(), failures = new Set();
   const stats = () => ({ events, toolCalls: tools.size, toolFailures: failures.size,
     elapsedMs: Date.now() - started, idleMs: Date.now() - last });
   const report = data => { if (!options.signal.aborted) activity({ ...stats(), ...data }); };
@@ -113,12 +113,13 @@ async function runTurn(thread, prompt, options, activity) {
       if (event.type === 'item.completed' && item?.type === 'agent_message' &&
           (!item.phase || item.phase === 'final_answer')) finalResponse = item.text;
       if (['command_execution', 'mcp_tool_call', 'web_search'].includes(item?.type) && item.id) {
-        tools.add(item.id);
+        if (!tools.has(item.id)) tools.set(item.id, tools.size + 1);
         if (item.status === 'failed' || item.error || (Number.isInteger(item.exit_code) && item.exit_code !== 0)) {
           failures.add(item.id);
         }
-        const data = { tool: item.type };
-        if (['in_progress', 'completed', 'failed'].includes(item.status)) data.status = item.status;
+        const data = { tool: item.type, step: tools.get(item.id) };
+        if (failures.has(item.id)) data.status = 'failed';
+        else if (['in_progress', 'completed'].includes(item.status)) data.status = item.status;
         report(data);
       }
     }

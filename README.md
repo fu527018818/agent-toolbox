@@ -21,6 +21,7 @@ skills/                         九个技能的入口、说明和界面元数据
     scripts/desktop.mjs         统一启动、事件等待、取消和最终结果
     scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
     scripts/events.mjs          三类事件、统计字段及唤醒规则
+    progress/                   可选的本地 MCP 进度卡片，依赖独立安装
     scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
     scripts/nodes.mjs           规划、执行、审查及验收准备
     scripts/workspace.mjs       Git 指纹、实际差异与授权范围检查
@@ -84,6 +85,8 @@ node install.mjs codex cursor
 Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node install.mjs codex`（Gemini 工作流）或 `node install.mjs antigravity`（Codex Worker）。两者共用 `shared/worker/node_modules` 下的 Koffi 3.5.0。首次安装需要 npm 和对应架构的预编译包，安装器按锁文件执行 `npm ci` 并禁用安装脚本。依赖齐全时跳过安装。仅安装 Cursor、Claude 或使用非 Windows 系统时不会安装此依赖。
 
 已有目录链接的用户拉取更新后也需安装一次依赖。重新运行安装器时，若已安装的 Koffi 包清单缺失、无法解析或版本不符，或运行所需文件缺失、为空，安装器会按锁文件重装。若只需强制重装依赖，可运行 `npm ci --prefix shared/worker --ignore-scripts --include=optional`。Worker 启动时不会自动下载依赖。全局环境和业务项目均无需安装 Koffi。
+
+Gemini 在 Codex App 中可选用[本地进度卡片](skills/codex-gemini-workflow/references/usage.md#可选进度卡片)。安装后每个任务显示一张可展开的卡片。未安装时保留原有事件等待和文字汇报。
 
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |

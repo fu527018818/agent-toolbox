@@ -3,6 +3,7 @@ import { parseTranscript } from '../../../shared/worker/result.mjs';
 import { normalizeRequest, reviewTarget } from '../../../shared/worker/request.mjs';
 import { buildPrompt } from '../../../shared/worker/prompt.mjs';
 import { isModelAtCapacityText } from '../scripts/provider-status.mjs';
+import { toolActivity } from './tool-activity.mjs';
 
 export { isModelAtCapacityText };
 
@@ -180,7 +181,7 @@ export function buildGeminiInvocation(options = {}, env = process.env) {
 }
 
 const toolSteps = new WeakMap();
-function consume(result, event) {
+function consume(result, event, report, cwd) {
   result.deniedActions ??= [];
   result.status ??= null;
   result.numTurns ??= null;
@@ -188,13 +189,22 @@ function consume(result, event) {
     result.sessionId = event.conversation_id ?? null;
   } else if (event.event === 'step_update' && event.step_update) {
     const step = event.step_update;
-    if (step.tool_info && Number.isInteger(step.step_index)) {
-      if (!toolSteps.has(result)) toolSteps.set(result, { calls: new Set(), failures: new Set() });
+    if ((step.tool_info || step.tool_name) && Number.isSafeInteger(step.step_index) && step.step_index >= 0) {
+      if (!toolSteps.has(result)) toolSteps.set(result, { calls: new Map(), failures: new Set() });
       const { calls, failures } = toolSteps.get(result);
-      calls.add(step.step_index);
-      if (step.tool_info.error) failures.add(step.step_index);
+      const current = toolActivity(step, cwd);
+      const previous = calls.get(step.step_index);
+      if (current.tool === 'other' && previous) current.tool = previous.tool;
+      if (current.tool === 'command' && ['test', 'search'].includes(previous?.tool)) current.tool = previous.tool;
+      current.file ??= previous?.file;
+      if (current.status === 'failed') failures.add(step.step_index);
+      const finished = previous && ['completed', 'failed'].includes(previous.status);
+      const changed = !previous || (!finished && (current.status !== previous.status || current.file !== previous.file ||
+        current.tool !== previous.tool)) || (current.status === 'failed' && previous.status !== 'failed');
+      if (changed) calls.set(step.step_index, current);
       result.toolCalls = calls.size;
       result.toolFailures = failures.size;
+      if (changed) report?.({ ...current, toolCalls: calls.size, toolFailures: failures.size });
     }
     result.sessionId ??= step.conversation_id ?? null;
     if (step.step_type === 'agent_response' && typeof step.text_delta === 'string') {

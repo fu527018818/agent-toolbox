@@ -744,6 +744,7 @@ test('cancelling a pause still consumes it if the workspace is unavailable', asy
   const result = await runWorkflow({ ...task, resume: { ...first.pause, action: 'cancel' } }, deps);
   assert.equal(result.status, 'cancelled');
   assert.ok(result.unresolved.length);
+  assert.equal(deps.events.at(-1).data.files, null);
   assert.equal(fs.existsSync(path.join(directory, first.pause.checkpoint + '.json')), false);
   assert.deepEqual(deps.calls, []);
 });
@@ -1109,8 +1110,9 @@ test('streamed SDK activity and Worker summaries preserve source, order, rounds 
     ['gemini', 'execute', 2], ['codex-sdk', 'review', 2]
   ]);
   const activity = events.filter(e => e.type === 'activity');
-  assert.ok(activity.some(e => e.data.tool === 'command_execution' && e.data.status === 'completed' && e.data.toolCalls === 1));
-  assert.ok(activity.some(e => e.data.tool === 'mcp_tool_call' && e.data.toolCalls === 2));
+  assert.ok(activity.some(e => e.data.tool === 'command_execution' && e.data.status === 'completed' &&
+    e.data.toolCalls === 1 && e.data.step === 1));
+  assert.ok(activity.some(e => e.data.tool === 'mcp_tool_call' && e.data.toolCalls === 2 && e.data.step === 2));
   assert.ok(activity.some(e => e.source === 'gemini' && e.round === 2 && e.data.events === 11));
   const stages = events.filter(e => e.type === 'stage_completed');
   assert.deepEqual(stages.filter(e => e.stage === 'review').map(e =>

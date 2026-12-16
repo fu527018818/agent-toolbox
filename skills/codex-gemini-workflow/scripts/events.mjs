@@ -1,4 +1,4 @@
-// Only aggregate counters and fixed labels belong on the progress channel.
+// Keep only public activity fields. File labels originate in the Worker's workspace filter.
 function numbers(value, keys) {
   return Object.fromEntries(keys.filter(key => Number.isSafeInteger(value?.[key]) && value[key] >= 0)
     .map(key => [key, value[key]]));
@@ -41,7 +41,11 @@ export function summarizeStages(stages, mode) {
 
 export function activityData(value) {
   const data = counters(value);
-  if (['command_execution', 'mcp_tool_call', 'web_search'].includes(value.tool)) data.tool = value.tool;
+  if (['command_execution', 'mcp_tool_call', 'web_search', 'read', 'edit', 'search',
+    'command', 'test', 'steps', 'other'].includes(value.tool)) data.tool = value.tool;
+  if (['read', 'edit'].includes(data.tool) && typeof value.file === 'string' &&
+      /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,83}$/u.test(value.file)) data.file = value.file;
+  if (Number.isSafeInteger(value.step) && value.step >= 0) data.step = value.step;
   if (['in_progress', 'completed', 'failed'].includes(value.status)) data.status = value.status;
   return data;
 }

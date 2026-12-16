@@ -53,6 +53,21 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (FAULT === 'broken') { console.log('{incomplete'); continue; }
   if (FAULT === 'busy') continue;
   if (seq === 1) send({ event: 'init', conversation_id: SESSION });
+  if (process.env.CARD_TEST) {
+    function tool(step_index, name, parameters, state) {
+      send({ event: 'step_update', step_update: { step_index, state,
+        tool_info: { name, parameters, output: 'PRIVATE OUTPUT' } } });
+    }
+    tool(2, 'read_file', { Path: 'src/entry.ts' }, 'ACTIVE');
+    tool(2, 'read_file', { Path: 'src/entry.ts' }, 'DONE');
+    tool(3, 'run_command', { CommandLine: 'rg PRIVATE' }, 'DONE');
+    if (!delegated || delegated === 'execute') {
+      tool(4, 'edit_file', { TargetFile: 'src/entry.ts', Content: 'PRIVATE source' }, 'DONE');
+      tool(5, 'run_command', { CommandLine: 'node --test PRIVATE' }, 'ACTIVE');
+      await new Promise(resolve => setTimeout(resolve, Number(process.env.CARD_TEST)));
+      tool(5, 'run_command', { CommandLine: 'node --test PRIVATE' }, 'DONE');
+    }
+  }
   send({ event: 'step_update', step_update: { step_index: 1, tool_info: { name: 'private tool' } } });
   const structured_output = delegated ? {
     status: 'completed', message: second ? 'continued' : 'done', questions: [], checks: []
@@ -68,4 +83,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 if (FAULT === 'late-write') fs.writeFileSync('hello.txt', 'late edit');
 if (FAULT === 'shutdown') process.exitCode = 7;
-if (FAULT === 'stuck') setInterval(() => {}, 60000);
+if (FAULT === 'slow-exit' || FAULT === 'stuck') {
+  record({ kind: 'closing' });
+  if (FAULT === 'stuck') setInterval(() => {}, 60000);
+  else await new Promise(resolve => setTimeout(resolve, 3500));
+}

@@ -52,7 +52,7 @@ export function serveTask(validateRequest) {
       }
       session = id;
     }
-    const error = geminiAdapter.consume(result, event);
+    const error = geminiAdapter.consume(result, event, data => send({ type: 'activity', ...data }), active.invocation.cwd);
     active.complete = result.completed;
     return error;
   }
@@ -110,9 +110,10 @@ export function serveTask(validateRequest) {
     child.stdin.on('error', fail);
     child.once('exit', code => {
       if (!closing) fail(new Error('AGY exited unexpectedly (' + code + '). Inspect partial edits.'));
+      else if (code !== 0) fail(new Error('AGY shutdown failed (' + code + '). Inspect partial edits.'));
     });
     child.once('close', code => {
-      if (!closing || code !== 0) return fail(new Error('AGY shutdown failed (' + code + '). Inspect partial edits.'));
+      // A clean exit still has to drain the output streams before handoff.
       end({ type: 'closed', exitCode: code }, 0);
     });
     for (const stream of [child.stdout, child.stderr]) {
@@ -135,8 +136,6 @@ export function serveTask(validateRequest) {
     if (message.type === 'close' && child) {
       closing = true;
       child.stdin.end();
-      // A stuck CLI or inherited pipe must not hold the job and its slot.
-      setTimeout(() => fail(new Error('AGY shutdown timed out. Inspect partial edits.')), 2000).unref();
       return;
     }
     if (message.type !== 'request' || !Number.isSafeInteger(message.round) || message.round < 1) {

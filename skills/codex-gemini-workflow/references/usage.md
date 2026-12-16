@@ -50,8 +50,11 @@ const task = {
 
 ```js
 const run = workflow.launch(nodeRepl.requestMeta, task)
-nodeRepl.write(await run.waitForEvent())
+const firstEvent = await run.waitForEvent()
+nodeRepl.write({ cardId: run.cardId, firstEvent })
 ```
+
+先处理首个事件。若有 `cardId`，发现并调用一次 `mcp__gemini_progress__show_progress`，仅传 `{ "id": "<cardId>" }`。只使用本次启动返回的编号。卡片通过只读工具自行刷新，桌面不调用 `get_progress`。自动返工、显式续接和签收均复用原卡片。同一任务无需再次创建。缺少工具或编号时直接按事件等待，可传第三参数 `{ card: false }` 关闭进度文件。
 
 后续只在同一 REPL 执行下一行，一次只能有一个等待者。
 
@@ -59,7 +62,7 @@ nodeRepl.write(await run.waitForEvent())
 nodeRepl.write(await run.waitForEvent())
 ```
 
-- 按 [Skill 的进度播报规则](../SKILL.md#进度播报)转达阶段开始、检查、返工和终态。心跳和工具活动只更新 `run.progress()`。脚本无法保证唤醒已结束的 App 对话。
+- 按 [Skill 的进度播报规则](../SKILL.md#进度播报)处理阶段开始、检查、返工和终态。心跳和工具活动更新进度快照，不唤醒等待。脚本无法保证唤醒已结束的 App 对话。
 - `wait_timeout` 或宿主等待超时不代表模型失败。沿用原 `run` 续等。REPL 重置或句柄丢失时先核实进程和工作区，禁止重发。
 - `checks_completed` 的 `data.files` 是实际累计变更数，`data.checks` 和 `data.failed` 来自 Gemini。仅 `stage_started` 的 `data.action === "resume"` 表示已开始续接。`rework_required` 的 `data.remaining === 0` 表示不再执行。
 - 进程退出并读完输出后交付一次终态，再等返回 `null`。读取 `run.finished` 获取最终结果。若 Promise 被拒绝，检查进程和部分写入。
@@ -71,9 +74,22 @@ nodeRepl.write({ code, result })
 
 以 `result.status` 为准。仅 `completed`、`ready_for_acceptance`、`accepted` 返回退出码 0。签收事件的 `type` 也是 `completed`。事件 `decision_required` 对应状态 `blocked` 和同名 `reason`。
 
+## 可选进度卡片
+
+在 Windows CMD 中从仓库根目录安装一次。服务使用本机 stdio，无需端口。注册会写入当前用户的 Codex 配置，先确认没有其他同名服务。
+
+```bat
+npm ci --prefix skills\codex-gemini-workflow\progress --ignore-scripts --include=optional --no-audit --no-fund
+codex mcp add gemini_progress -- node "%CD%\skills\codex-gemini-workflow\progress\server.mjs"
+```
+
+用 `codex mcp get gemini_progress` 核对配置。移除本服务用 `codex mcp remove gemini_progress`。卡片展开后每两秒读取一次，待验收时每五秒读取一次，收起或隐藏时暂停，结束后停止。显式续接后可重新展开原卡片或点刷新。卡片里的“测试结束”只表示工具结束，报告检查数由 Gemini 提供，文件数来自工作流的 Git 检查。
+
 ## 协作中的进程复用
 
 SDK 审查时继续等原 `run`，自动返工复用同一 Worker 和 AGY。暂停或结束后进程释放，显式返工沿用会话和累计轮次。异常退出或结果不明时先核实现场，不启动替代进程。详见[进程生命周期](../../../docs/codex-gemini-workflow-plan.md#单次运行内复用-agy)。
+
+卡片显示“等待 Gemini 退出”时，工作流已停止派发，正在等待进程退出和输出管道关闭。正常收尾不限时。此时可继续等原 `run`，或按用户要求[取消](#停止与取消)。只有收到最终结果后才能使用其中的验收或续接凭据。
 
 ## 停止与取消
 

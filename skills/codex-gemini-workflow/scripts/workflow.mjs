@@ -68,9 +68,13 @@ export async function runWorkflow(input, options = {}) {
     runtime.emit ??= eventStream(runtime.workflowId, progress);
     const result = { ...resultOf(state, workerExit), workflowId: runtime.workflowId,
       mode: runtime.task?.mode, action: runtime.task?.action };
+    let scanFailed = false;
     if (runtime.task && rescan) {
       try { result.changedFiles = inspectWorkspace(runtime).changedFiles; }
-      catch (cause) { result.unresolved = [...result.unresolved, cause.message]; }
+      catch (cause) {
+        scanFailed = true;
+        result.unresolved = [...result.unresolved, cause.message];
+      }
     }
     result.durationMs = Date.now() - start;
     result.metrics = summarizeStages(runtime.stages, result.mode);
@@ -79,7 +83,8 @@ export async function runWorkflow(input, options = {}) {
       if (result.mode === 'delegate' || state.roundsUsed < limit) result.continuation = ticket;
     }
     runtime.emit(terminalType(result), state.stage, state.roundsUsed, {
-      status: state.status, files: result.changedFiles.length, unresolved: result.unresolved.length, elapsedMs: result.durationMs
+      status: state.status, files: scanFailed ? null : result.changedFiles.length,
+      unresolved: result.unresolved.length, elapsedMs: result.durationMs
     });
     return result;
   }
@@ -103,20 +108,26 @@ export async function runWorkflow(input, options = {}) {
     const graph = buildGraph(runtime, saver);
     runtime.last = initial(task);
     let entry = runtime.last;
-    runtime.emit('workflow_started', 'workflow', resume?.roundsUsed ?? 0,
-      { mode: task.mode, action: task.action, resuming: Boolean(resume) });
     if (resume) {
       Object.assign(runtime.last, { stage: 'resume', roundsUsed: resume.roundsUsed, sessionId: resume.sessionId });
       entry = await prepareResume(runtime, resume, saver, config);
       poll();
       if (!(entry instanceof Command)) return finish({ ...runtime.last, ...entry });
     }
+    // A rejected or replayed ticket must never replace a live progress card.
+    runtime.emit('workflow_started', 'workflow', resume?.roundsUsed ?? 0,
+      { mode: task.mode, action: task.action, resuming: Boolean(resume) });
 
     const state = await graph.invoke(entry, config);
     runtime.last = state;
     // Do not issue a ticket until both AGY and its Worker have exited cleanly.
+    if (runtime.gemini && state.usage.gemini.length) {
+      runtime.last = { ...state, stage: 'shutdown' };
+      runtime.emit('stage_started', 'shutdown', state.roundsUsed);
+    }
     workerExit = await runtime.gemini?.close();
     poll();
+    runtime.last = state;
     const kind = state.__interrupt__?.[0]?.value;
     if (kind) {
       const current = inspectWorkspace(runtime);

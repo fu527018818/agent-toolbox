@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gemini 任务进度</title>
+<style>
+:root {
+  --paper:light-dark(#fff,#222326); --fg:light-dark(#22252b,#eceef2);
+  --dim:light-dark(#626b78,#b3b9c4); --line:light-dark(#e3e6ea,#404247);
+  --accent:light-dark(#4b4fbd,#bdbdff); --good:light-dark(#10745d,#7edaba);
+  --soft:light-dark(#f5f6fa,#2b2f36); --alert:light-dark(#a13818,#ffad92);
+}
+body{color-scheme:light dark}
+:root[data-theme=dark] body{color-scheme:dark}
+:root[data-theme=light] body{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+summary,button{cursor:pointer;font:inherit;color:inherit}
+button{background:transparent;padding:3px 9px;border:1px solid var(--line);border-radius:7px;font-size:12px}
+:is(summary,button):focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+details{border-radius:13px;border:1px solid var(--line);background:var(--paper);overflow:hidden}
+summary{list-style:none;display:flex;gap:8px;align-items:center;padding:12px 14px}
+summary::-webkit-details-marker{display:none}
+summary:hover,button:hover{background:var(--soft)}
+.brand{display:flex;gap:5px;align-items:center;font-size:15px;font-weight:620}
+.mark{width:18px;height:18px;color:var(--accent)}
+.chev{width:15px;height:15px;color:var(--dim);flex:none;transform:rotate(-90deg)}
+[open] .chev{transform:none}
+.name{font-size:13px;color:var(--dim);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.state{color:var(--accent);margin-left:auto;display:flex;gap:6px;align-items:center;font-size:13px;white-space:nowrap}
+.state::before{display:block;content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
+.done .state{color:var(--good)}
+.warning .state,.error,.failed span,.failed b{color:var(--alert)}
+time,strong{font-family:Consolas,"SFMono-Regular",monospace;font-variant-numeric:tabular-nums}
+time{font-size:13px;color:var(--dim)}
+section{margin:0 15px;border-top:1px solid var(--line)}
+header,footer{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:10px 0;font-size:12px;color:var(--dim)}
+header b{font-weight:600;font-size:13px;color:var(--fg)}
+button{margin-left:auto}
+ol{padding:0;margin:0 0 9px;list-style:none;max-height:236px;overflow:auto}
+li{display:grid;grid-template-columns:46px 13px 50px 1fr;gap:5px;align-items:start;position:relative;padding:4px 0;font-size:13px;color:var(--dim)}
+li i{width:7px;height:7px;margin:7px auto 0;background:var(--line);border-radius:50%}
+li:not(:last-child)::after{content:"";position:absolute;left:57px;top:19px;height:calc(100% - 10px);width:1px;background:var(--line)}
+li b{font-weight:500}
+li:first-child{color:var(--fg)}
+li:first-child i{background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
+.done li:first-child i{background:var(--good)}
+li.failed i,li:first-child.failed i{background:var(--alert)}
+li span{overflow-wrap:anywhere}
+li small{font-size:11px;color:var(--dim);margin-left:6px}
+footer{border-top:1px solid var(--line)}
+strong{font-size:14px;color:var(--fg);font-weight:500}
+#message{margin:0;font-size:12px;color:var(--alert)}
+#message:not(:empty){padding:5px 0 12px}
+#note{font-size:13px;color:var(--dim)}
+@media(max-width:410px){
+  summary{padding:11px 8px;gap:5px}.name{display:none}.brand{font-size:14px}.mark{width:15px}
+  section{margin:0 9px}header,footer{gap:6px 10px}li{font-size:12px;grid-template-columns:46px 13px 43px 1fr}
+}
+@media(max-width:270px){summary time{display:none}}
+</style>
+<div id="note" role="status">正在读取进度…</div>
+<details hidden>
+ <summary>
+  <svg class="chev" viewBox="0 0 16 16" fill="none"><path d="m3 6 5 5 5-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <span class="brand"><svg class="mark" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C13 7 17 11 24 12C17 13 13 17 12 24C11 17 7 13 0 12C7 11 11 7 12 0"/></svg>Gemini</span>
+  <span class="name"></span><span class="state"></span><time></time>
+ </summary>
+ <section>
+  <header><b>最近活动</b><span id="round"></span><span id="fresh"></span><button type="button">刷新</button></header>
+  <ol></ol>
+  <footer>
+   <span>工具调用 <strong id="calls"></strong></span><span>异常 <strong id="failures"></strong></span>
+   <span>变更文件 <strong id="files"></strong></span><span id="checks"></span>
+  </footer>
+  <p role="status" id="message"></p>
+ </section>
+</details>
+<script>/* bundle */</script>
+</html>

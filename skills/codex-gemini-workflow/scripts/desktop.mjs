@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expectsCleanExit, important, terminalStatuses, terminalType } from './events.mjs';
+import { createProgress } from './progress.mjs';
 export { snapshot } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
 
 // Only the desktop caller has live request metadata. Never cache it in a task.
-export function launch(requestMeta, task) {
+export function launch(requestMeta, task, { card = true } = {}) {
   if (globalThis.process?.env?.CODEX_GEMINI_CHILD) throw new Error('Nested workflow is forbidden.');
   const { thread_id: threadId, turn_id: turnId } = requestMeta?.['x-codex-turn-metadata'] ?? {};
   if (!threadId || !turnId) throw new Error('Current desktop turn metadata required.');
@@ -16,13 +17,13 @@ export function launch(requestMeta, task) {
   const child = spawn('node', [cli, '--desktop', '--codex-turn', threadId, turnId], {
     cwd: task.cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc']
   });
-  const run = observe(child);
+  const run = observe(child, card ? createProgress(threadId, task.baseline?.root ?? task.cwd) : undefined);
   child.stdin.end(input, 'utf8');
   return run;
 }
 
 // Internal transport observer. No ability to start a model or dispatch work.
-export function observe(child) {
+export function observe(child, card) {
   const queue = [];
   const activity = {};
   const { promise: finished, resolve, reject } = Promise.withResolvers();
@@ -67,6 +68,7 @@ export function observe(child) {
     last = event;
     if (event.source === 'workflow' && event.data?.status) return; // terminal, released on close
     activity[event.source] = event;
+    card?.update(event);
     if (important(event)) deliver(event);
   }
   function onData(data) { stdout += data; }
@@ -123,6 +125,7 @@ export function observe(child) {
       timestamp: new Date().toISOString(), data: { status: result.status }
     };
     activity.workflow = terminal;
+    card?.update(terminal, result);
     deliver(terminal);
     stdout = '';
   }
@@ -135,6 +138,7 @@ export function observe(child) {
   child.once('close', onClose);
   return {
     finished, waitForEvent,
+    get cardId() { return card?.id; },
     progress() { return { ...activity }; },
     cancel() {
       if (closed || cancelling) return;
