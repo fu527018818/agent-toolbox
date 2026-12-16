@@ -15,15 +15,13 @@ const RECURSION_DENY_RULES = [
   'command(regex:.*run-gemini\\.mjs.*)'
 ];
 
-// Limit automatic grants to common inspection commands. Git status and
-// fingerprints are still checked independently by the workflow.
-const GIT_ALLOW_RULE = 'command(regex:^git([ \\t]+--no-pager)?[ \\t]+' +
-  '(status|diff|show|log|blame|ls-files|ls-tree|rev-parse|rev-list|merge-base|grep|describe|shortlog)' +
-  '([ \\t]+[^\\r\\n;&|<>$`]+)?$)';
 const GIT_OUTPUT_DENY = 'command(regex:^git[ \\t].*[ \\t]--(output|ext-diff|textconv|exec-path).*$)';
+// On Windows a literal command rule only matches the full line, without arguments.
+const AGENT_CLI_DENY = 'command(regex:^(agy|codex)(\\.(exe|cmd|bat|ps1))?([ \\t]+.*)?$)';
 const READ_ONLY_RULES = [
   '- This task is read-only. Do not modify files or run commands that change local or remote state. Use Git only for inspection. Never change the worktree, index, refs, configuration or remotes.',
-  '- Run each Git command directly in its own tool call. Start with `git` (e.g. `git status --short`). Do not wrap commands in `cmd /c` or another shell.'
+  '- Use built-in tools, rg or PowerShell pipelines for read-only workspace queries. Never write via shell. Report denials without retrying.',
+  '- Run each Git command directly in its own tool call. Do not wrap commands in `cmd /c` or another shell.'
 ];
 
 function normalizeStringList(value) {
@@ -67,15 +65,12 @@ export function buildSessionSettings({
   denyRules = [],
   sandbox = true
 }) {
-  const allow = [];
-  if (readOnly) {
-    allow.push(GIT_ALLOW_RULE);
-  }
-  allow.push(...normalizeStringList(allowCommands));
-
+  // Headless terminal approval is independent of file tools. Shell commands
+  // can still write, so retain the read-only prompt and workflow drift check.
+  const allow = readOnly ? ['command(*)'] : normalizeStringList(allowCommands);
   const deny = [...RECURSION_DENY_RULES];
   if (readOnly) {
-    deny.push('write_file(*)', 'edit_file(*)', GIT_OUTPUT_DENY);
+    deny.push('write_file(*)', 'edit_file(*)', GIT_OUTPUT_DENY, AGENT_CLI_DENY);
   }
   if (!keepMcp) {
     deny.push('mcp(*)');

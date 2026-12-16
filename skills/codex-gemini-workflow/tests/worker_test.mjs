@@ -112,7 +112,7 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
     assert.ok(analyzeSettings.permissions.deny.includes('command(codex)'));
     assert.ok(analyzeSettings.permissions.deny.includes('command(agy)'));
     assert.ok(analyzeSettings.permissions.deny.includes('mcp(*)'));
-    assert.ok(analyzeSettings.permissions.allow.some(r => r.includes('git')));
+    assert.deepEqual(analyzeSettings.permissions.allow, ['command(*)']);
     assert.match(analyze.stdinPrompt, /Priority order: \(1\) explicit goals, scope, constraints, and decisions in this prompt > \(2\) repository AGENTS\.md > \(3\) installed or repository skills/);
     assert.match(analyze.stdinPrompt, /Never invoke recursive delegation skills/);
     const analyzePayload = JSON.parse(analyze.stdinPayload.trim());
@@ -139,6 +139,7 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
     assert.ok(execute.args.includes('--add-dir'));
     const executeSettings = getSettings(execute.args);
     assert.equal(executeSettings.toolPermission, 'always-proceed');
+    assert.equal(executeSettings.permissions.allow, undefined);
     assert.equal(executeSettings.permissions.deny.includes('write_file(*)'), false);
     assert.equal(executeSettings.permissions.deny.includes('mcp(*)'), false);
     assert.ok(executeSettings.permissions.deny.includes('command(codex)'));
@@ -175,6 +176,7 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
     assert.equal(resumeWrite.effort, null);
     assert.equal(resumeWrite.args.includes('--effort'), false);
     assert.equal(resumeWrite.readOnly, false);
+    assert.equal(getSettings(resumeWrite.args).permissions.allow, undefined);
     assert.equal(resumeWrite.args[resumeWrite.args.indexOf('--conversation') + 1], '055a398f-db14-4c5f-abbb-1bf03f8120a7');
     assert.equal(resumeWrite.args[resumeWrite.args.indexOf('--mode') + 1], 'accept-edits');
 
@@ -209,27 +211,41 @@ test('buildGeminiInvocation builds isolated stream-json invocations across all f
   }
 });
 
-test('read-only modes limit automatic grants to Git inspection and instruct Gemini to use them only for inspection', () => {
+test('read-only analysis, review and resume auto-approve the terminal and keep explicit denials', () => {
   for (const mode of ['analyze', 'review', 'resume']) {
     const { args, stdinPrompt } = buildGeminiInvocation({
-      mode, prompt: 'Find the common ancestor.',
+      mode, workflowMode: 'delegate', prompt: 'Find the common ancestor.',
       ...(mode === 'resume' && { sessionId: 'test-session', readOnly: true })
     });
     assert.match(stdinPrompt, /This task is read-only.*Use Git only for inspection/, mode);
     assert.match(stdinPrompt, /Run each Git command directly/, mode);
-    const { permissions } = JSON.parse(args[args.indexOf('--settings') + 1]);
-    assert.ok(permissions.deny.includes('write_file(*)'), mode);
-    assert.ok(permissions.deny.includes('edit_file(*)'));
-    const denied = permissions.deny.find(r => r.includes('ext-diff'));
-    assert.match('git diff --output=x', new RegExp(denied.slice('command(regex:'.length, -1)));
-    const [rule] = permissions.allow;
-    const git = new RegExp(rule.slice('command(regex:'.length, -1));
-    for (const command of ['git merge-base main HEAD', 'git --no-pager log', 'git blame file', 'git show HEAD']) {
-      assert.match(command, git, mode);
+    const { permissions, toolPermission, enableTerminalSandbox, allowNonWorkspaceAccess } =
+      JSON.parse(args[args.indexOf('--settings') + 1]);
+    assert.equal(toolPermission, undefined);
+    assert.equal(enableTerminalSandbox, true);
+    assert.equal(allowNonWorkspaceAccess, false);
+    assert.ok(args.includes('--sandbox') && !args.includes('--dangerously-skip-permissions'));
+    assert.deepEqual(permissions.allow, ['command(*)']);
+    for (const rule of ['write_file(*)', 'edit_file(*)', 'mcp(*)', 'command(agy)', 'command(codex)']) {
+      assert.ok(permissions.deny.includes(rule), mode + ' should deny ' + rule);
     }
-    for (const command of ['gitk', 'git merge main', 'git add .', 'git reset', 'cmd /c git status', 'git status && echo done', 'git status > out']) {
-      assert.doesNotMatch(command, git, mode);
+    const blocked = permissions.deny.filter(rule => rule.startsWith('command(regex:'))
+      .map(rule => new RegExp(rule.slice('command(regex:'.length, -1)));
+    for (const command of [
+      'git --no-pager log', 'git diff --stat', 'git grep -n FSelect -- packages',
+      'Get-ChildItem -Recurse -File packages\\components\\src | Select-Object -ExpandProperty FullName',
+      'Get-Content "文档 目录\\示例.md" | Select-Object -Skip 10 -First 20',
+      'rg -n -C 5 -g "*.vue" "FSelect|FInput" packages', 'rg --files -g "*.ts"'
+    ]) {
+      assert.ok(!blocked.some(rule => rule.test(command)), mode + ' should allow ' + command);
     }
+    for (const command of [
+      'git diff --output=x', 'git diff --ext-diff', 'codex exec task', 'agy.exe -p task',
+      'node worker/run-gemini.mjs', 'node worker/run-codex.mjs'
+    ]) {
+      assert.ok(blocked.some(rule => rule.test(command)), mode + ' should deny ' + command);
+    }
+    assert.match(stdinPrompt, /rg.*PowerShell/);
   }
 });
 

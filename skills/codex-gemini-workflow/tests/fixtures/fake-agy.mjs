@@ -11,6 +11,18 @@ assert.equal(process.env.CODEX_GEMINI_CHILD, 'agy');
 assert.ok(!process.env.NO_MODELS);
 assert.ok(args.includes('--sandbox') && args.includes('--json-schema'));
 assert.equal(args.includes('accept-edits'), !delegated || delegated === 'execute');
+// Check what actually reached the CLI after the desktop and Worker transports.
+const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+if (delegated === 'analyze' || delegated === 'review') {
+  assert.deepEqual(settings.permissions.allow, ['command(*)']);
+  assert.ok(settings.permissions.deny.includes('write_file(*)'));
+  assert.ok(settings.permissions.deny.includes('edit_file(*)'));
+  assert.equal(settings.enableTerminalSandbox, true);
+  assert.equal(settings.allowNonWorkspaceAccess, false);
+} else {
+  assert.equal(settings.toolPermission, 'always-proceed');
+  assert.equal(settings.permissions.allow, undefined);
+}
 const send = event => console.log(JSON.stringify(event));
 const record = data => fs.appendFileSync(AGY_LOG, JSON.stringify(data) + '\n');
 let seq = 0, descendant;
