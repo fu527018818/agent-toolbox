@@ -28,7 +28,7 @@ On Windows, run `node install.mjs antigravity` from the repository root. This ad
 | `mode` | `"analyze" \| "execute" \| "review" \| "resume"` | `"analyze"` | Execution mode and sandbox policy. |
 | `cwd` | string | `process.cwd()` | Repository or target working directory. |
 | `prompt` | string | required (optional in `review`) | Concrete task instructions sent to Codex via stdin. |
-| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `medium` (`analyze`), `high` (`review`), Codex CLI setting (`execute`/`resume`) | Overrides `model_reasoning_effort` for this call. See [effort and follow-ups](#effort-and-follow-ups). |
+| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `"high"` (all modes) | Overrides `model_reasoning_effort` for this call. See [effort and follow-ups](#effort-and-follow-ups). |
 | `model` | string | config default | Optional explicit model override (`-m`). |
 | `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. Set `true` for complex tasks that may need multi-turn negotiation via `resume`. |
 | `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. Implicit session selection is rejected. |
@@ -47,9 +47,9 @@ On Windows, run `node install.mjs antigravity` from the repository root. This ad
 
 ## Effort and follow-ups
 
-For routine coding, omit `effort` as described in the [skill](../SKILL.md#invoke). On `execute` and `resume` this leaves `model_reasoning_effort` unset on the command line and returns `effort: null` in the summary. The CLI selects its configured effort, including `max` if configured. Gemini may choose `high` or `xhigh` for harder changes. Explicit user choices take precedence.
+All modes (`analyze`, `review`, `execute`, and `resume`) default to `"high"` when `effort` is omitted, passing `-c model_reasoning_effort="high"` and returning `effort: "high"` in the summary. Simple lookups may explicitly pass `"low"` or `"medium"`, and harder changes may pass `"xhigh"`; do not automatically select `"max"`. Explicit user choices take precedence.
 
-For same-phase follow-ups, Gemini repeats the previous non-null `effort` from the summary. If it was null, keep the field omitted. The wrapper remembers access separately and does not cache effort. On an authorized transition from analysis to editing, set `readOnly: false` and choose the coding effort independently.
+For same-phase follow-ups, Gemini repeats the previous `effort` from the summary (or omits it to keep the `"high"` default). The wrapper remembers access separately and does not cache effort. On an authorized transition from analysis to editing, set `readOnly: false` and choose the coding effort independently.
 
 ## Isolation defaults
 
@@ -70,7 +70,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
 {
   "mode": "analyze",
   "cwd": "D:/code/my-app",
-  "effort": "medium",
+  "effort": "high",
   "prompt": "Read src/sync/ and list every place where network retries happen, with file paths, line numbers, and stop conditions."
 }
 '@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
@@ -78,7 +78,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
 
 ### 2. Bounded edit and test run (`execute`)
 
-This request uses the Codex CLI default. For a complex change, add `"effort": "high"` or `"effort": "xhigh"` as appropriate.
+This request uses the `"high"` default. For a harder change, add `"effort": "xhigh"` as appropriate.
 
 ```powershell
 @'
@@ -129,7 +129,7 @@ For a parser change requiring multiple turns, start with `"persist": true` and c
   "outcome": "completed",
   "readOnly": true,
   "mode": "analyze",
-  "effort": "medium",
+  "effort": "high",
   "exitCode": 0,
   "sessionId": "01a2...",
   "persisted": false,
