@@ -145,8 +145,8 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
 
     const analyze = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.' }, env);
     assert.equal(analyze.command, process.execPath);
-    assert.equal(analyze.effort, 'medium');
-    assert.ok(analyze.args.includes('model_reasoning_effort="medium"'));
+    assert.equal(analyze.effort, 'high');
+    assert.ok(analyze.args.includes('model_reasoning_effort="high"'));
     assert.equal(analyze.persist, false);
     assert.equal(analyze.capacityThreshold, 2);
     assert.ok(analyze.args.includes('-s'));
@@ -174,7 +174,8 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       persist: true,
       worktree: true
     }, env);
-    assert.equal(execute.effort, null);
+    assert.equal(execute.effort, 'high');
+    assert.ok(execute.args.includes('model_reasoning_effort="high"'));
     assert.equal(execute.args[execute.args.indexOf('-s') + 1], 'workspace-write');
     assert.equal(execute.args.includes('--ephemeral'), false);
     assert.ok(execute.args.includes('--worktree'));
@@ -259,7 +260,7 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
   }
 });
 
-test('execute and resume leave effort to Codex unless the caller selects a tier', async t => {
+test('execute and resume default effort to high unless the caller selects a tier', async t => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-effort-'));
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));
   const env = { CODEX_HOME: cwd, CODEX_BIN: process.execPath };
@@ -269,8 +270,8 @@ test('execute and resume leave effort to Codex unless the caller selects a tier'
     const preview = effort => runCodex({ cwd, prompt: 'Continue.', dryRun: true, ...request, effort }, env);
     const overrides = result => result.args.filter(arg => arg.startsWith('model_reasoning_effort='));
     const implicit = await preview();
-    assert.equal(implicit.effort, null);
-    assert.deepEqual(overrides(implicit), []);
+    assert.equal(implicit.effort, 'high');
+    assert.deepEqual(overrides(implicit), ['model_reasoning_effort="high"']);
     for (const effort of ['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']) {
       const explicit = await preview(effort);
       assert.equal(explicit.effort, effort);

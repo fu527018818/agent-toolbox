@@ -95,7 +95,7 @@ export function discoverConfigSuppressions(codexHome, { keepPlugins = false, kee
 
 export function buildCodexInvocation(options = {}, env = process.env) {
   const { mode, cwd, effort, keepSkills, rawPrompt, readOnly, review, sessionId, capacityThreshold } =
-    normalizeRequest(options, 'codex', EFFORTS, null);
+    normalizeRequest(options, 'codex', EFFORTS, 'high', 'high');
   const persist = mode === 'resume' ? true : Boolean(options.persist);
   const codexHome = resolveCodexHome(env);
   const existingDeveloperInstructions = readExistingDeveloperInstructions(codexHome);
