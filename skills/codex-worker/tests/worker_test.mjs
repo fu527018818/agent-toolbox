@@ -146,6 +146,7 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
     const analyze = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.' }, env);
     assert.equal(analyze.command, process.execPath);
     assert.equal(analyze.effort, 'medium');
+    assert.ok(analyze.args.includes('model_reasoning_effort="medium"'));
     assert.equal(analyze.persist, false);
     assert.equal(analyze.capacityThreshold, 2);
     assert.ok(analyze.args.includes('-s'));
@@ -173,7 +174,7 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       persist: true,
       worktree: true
     }, env);
-    assert.equal(execute.effort, 'max');
+    assert.equal(execute.effort, null);
     assert.equal(execute.args[execute.args.indexOf('-s') + 1], 'workspace-write');
     assert.equal(execute.args.includes('--ephemeral'), false);
     assert.ok(execute.args.includes('--worktree'));
@@ -187,6 +188,7 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       review: { base: 'main' }
     }, env);
     assert.equal(review.effort, 'high');
+    assert.ok(review.args.includes('model_reasoning_effort="high"'));
     assert.equal(review.args[0], 'exec');
     assert.equal(review.args[1], 'review');
     assert.equal(review.args.includes('-s'), false);
@@ -254,6 +256,28 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
     assert.throws(() => buildCodexInvocation({ mode: 'review', cwd: tmp, review: { uncommitted: true, base: 'main' } }, env), /at most one/);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('execute and resume leave effort to Codex unless the caller selects a tier', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-effort-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const env = { CODEX_HOME: cwd, CODEX_BIN: process.execPath };
+  await fs.writeFile(path.join(cwd, 'config.toml'), 'model_reasoning_effort = "max"\n');
+  const resume = { mode: 'resume', sessionId: 'exact-session' };
+  for (const request of [{ mode: 'execute' }, { ...resume, readOnly: false }, { ...resume, readOnly: true }]) {
+    const preview = effort => runCodex({ cwd, prompt: 'Continue.', dryRun: true, ...request, effort }, env);
+    const overrides = result => result.args.filter(arg => arg.startsWith('model_reasoning_effort='));
+    const implicit = await preview();
+    assert.equal(implicit.effort, null);
+    assert.deepEqual(overrides(implicit), []);
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']) {
+      const explicit = await preview(effort);
+      assert.equal(explicit.effort, effort);
+      assert.deepEqual(overrides(explicit), [`model_reasoning_effort="${effort}"`]);
+      assert.equal(explicit.readOnly, implicit.readOnly);
+    }
+    await assert.rejects(preview('invalid'), /Invalid effort/);
   }
 });
 
