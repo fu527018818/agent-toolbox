@@ -155,6 +155,8 @@ node server/deploy.mjs
 
 ## 验证
 
+评估 Test Engineering 的用例设计、权限边界和结果判断时，参见[七道行为评测题及评分标准](tests/test-engineering.md)。
+
 从仓库根目录运行：
 
 ```powershell
