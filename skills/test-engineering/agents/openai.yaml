@@ -1,0 +1,4 @@
+interface:
+  display_name: "Test Engineering"
+  short_description: "Design, implement, audit and verify meaningful tests"
+  default_prompt: "Use $test-engineering to assess the requested behavior, cover meaningful risks and report what the tests establish."

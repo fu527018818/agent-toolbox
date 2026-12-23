@@ -40,10 +40,10 @@ test('link selected skills, preserve local data, and repeat without replacing li
       [path.join(repository, 'install.mjs'), 'codex', 'cursor', 'claude', 'antigravity'],
       { env: environment, windowsHide: true, encoding: 'utf8' }));
     const first = invoke();
-    assert.equal(first.linked.filter(x => x.agent === 'codex').length, 8);
+    assert.equal(first.linked.filter(x => x.agent === 'codex').length, 9);
     assert.deepEqual(first.linked.filter(x => x.skill === 'codex-gemini-workflow').map(x => x.agent), ['codex']);
-    assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 5);
-    assert.equal(first.linked.filter(x => x.agent === 'claude').length, 5);
+    assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 6);
+    assert.equal(first.linked.filter(x => x.agent === 'claude').length, 6);
     assert.equal(first.configured.length, process.platform === 'win32' ? 3 : 1);
     const configText = await fs.readFile(codexConfig, 'utf8');
     assert.ok(configText.includes(personal));
@@ -53,7 +53,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
       assert.equal(configText.match(/\[mcp_servers\.gemini_progress\]/g)?.length, 1);
     } else assert.equal(configText, personal);
     assert.equal(first.configured[0].agent, 'antigravity');
-    assert.equal(first.configured[0].skills.length, 6);
+    assert.equal(first.configured[0].skills.length, 7);
     for (const item of first.linked) {
       assert.equal(await fs.realpath(item.target), await fs.realpath(item.source));
       assert.equal((await fs.lstat(item.target)).isSymbolicLink(), true);
@@ -89,6 +89,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
     // The remote catalog includes only the shared SKILL.md files. Exercise the
     // same sources through every local entry point, including directory links.
     const catalog = JSON.parse(await fs.readFile(path.join(repository, 'server', 'skills.json'), 'utf8'));
+    assert.ok(catalog.includes('test-engineering'));
     const sharedFiles = new Set(catalog.map(name => name + '/SKILL.md'));
     const roots = [codexSkills, cursorSkills, path.join(fixture, '.claude', 'skills'), agyConfig.entries[1].path];
     for (const name of catalog) {

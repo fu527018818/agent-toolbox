@@ -175,7 +175,7 @@ Transfer measurements distinguish source bytes from SSH application payload byte
 
 ## Shared development skills
 
-The approved server catalog is `~/.claude/skills/.project-consult.json`. It names these five installed skills: `audit-refactor-project`, `code-analysis`, `concise-plan-docs`, `decision-lock`, and `tidy-code`. Each native skill is at `~/.claude/skills/<name>/SKILL.md`. Both hosts install the same English source maintained once under the repository's `skills/<name>/SKILL.md`. Codex-only UI metadata is not installed. Native Claude Code can discover the skills automatically or invoke them with commands such as `/code-analysis` and `/tidy-code`.
+The approved server catalog at `~/.claude/skills/.project-consult.json` lists the shared skills selected by `server/skills.json` at deployment. Each native skill is at `~/.claude/skills/<name>/SKILL.md`. Both hosts install the same English source maintained once under the repository's `skills/<name>/SKILL.md`. Codex-only UI metadata is not installed. Native Claude Code can discover the skills automatically or invoke them with commands such as `/code-analysis` and `/tidy-code`.
 
 The reasoning loop retains `--restricted` and `--safe-mode`, which disable automatic custom-skill loading. Before each model turn, the helper verifies the approved catalog and copies its exact files into `guides/<name>/SKILL.md` inside the analysis directory. Claude first reads `guides/index.json` and then the relevant skill bodies. This keeps file access inside the turn and exposes no new execution tools. Skills do not override user decisions, task scope, or the requirement to request local edits/tests through actions. English skill text does not change the default Japanese response language.
 
