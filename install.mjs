@@ -89,12 +89,12 @@ async function installLockedDependencies(root, native, files, probe) {
 
 async function installWorkflowDependencies() {
   const root = path.join(sources, 'codex-gemini-workflow');
+  // The bundled CLI is used only for local MCP registration.
   const native = '@openai/codex-win32-' + process.arch;
   const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
   const vendor = `${native}/vendor/${triple}`;
   const cli = `${vendor}/bin/codex.exe`;
-  await installLockedDependencies(root, native, ['@openai/codex-sdk/dist/index.js', cli, `${vendor}/codex-package.json`], [
-    "import { Codex } from '@openai/codex-sdk';",
+  await installLockedDependencies(root, native, [cli, `${vendor}/codex-package.json`], [
     "import { StateGraph, StateSchema, UntrackedValue, MemorySaver, interrupt, Command } from '@langchain/langgraph';",
     "import { z } from 'zod';",
     "new StateGraph(new StateSchema({ text: z.string() }));"

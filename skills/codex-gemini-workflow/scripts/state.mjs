@@ -1,7 +1,7 @@
 import { StateSchema, UntrackedValue } from '@langchain/langgraph';
 import { z } from 'zod';
 import { terminalStatuses } from './events.mjs';
-import { delegateSchema, findings, planSchema, reportSchema, requestSchema, reviewSchema, session, strings, workerSchema } from './contracts.mjs';
+import { reportSchema, requestSchema, session, strings, workerSchema } from './contracts.mjs';
 
 // Only these three channels survive a process boundary. The desktop must
 // resupply the authorized task. Reports, prompts and evidence stay in memory.
@@ -11,14 +11,11 @@ export const workflowState = new StateSchema({
   sessionId: session.nullable(),
   expected: z.hash('sha256'),
   task: temporary(requestSchema),
-  implementationPlan: temporary(planSchema),
-  feedback: temporary(findings),
   message: temporary(z.string()),
   workerResult: temporary(workerSchema.nullable()),
-  report: temporary(z.union([reportSchema, delegateSchema]).nullable()),
-  assessment: temporary(reviewSchema.nullable()),
+  report: temporary(reportSchema.nullable()),
   changedFiles: temporary(strings),
-  usage: temporary(z.object({ sdk: z.array(z.unknown()), gemini: z.array(z.unknown()) })),
+  usage: temporary(z.object({ gemini: z.array(z.unknown()) })),
   stage: temporary(z.string()),
   status: temporary(z.enum(terminalStatuses).nullable()),
   reason: temporary(z.string().nullable()),
@@ -27,7 +24,7 @@ export const workflowState = new StateSchema({
 
 export function initial(task) {
   return { task, stage: 'baseline', roundsUsed: 0, sessionId: null, changedFiles: [],
-    usage: { sdk: [], gemini: [] }, feedback: [], status: null, reason: null, unresolved: [] };
+    usage: { gemini: [] }, status: null, reason: null, unresolved: [] };
 }
 
 export function stop(status, reason, unresolved = []) {
@@ -36,10 +33,9 @@ export function stop(status, reason, unresolved = []) {
 
 export function resultOf(state, workerExit) {
   const { stage, roundsUsed, sessionId, changedFiles, usage, status, reason, unresolved,
-    workerResult, report, assessment } = state;
+    workerResult, report } = state;
   const output = { stage, roundsUsed, sessionId, changedFiles, checks: report?.checks ?? [],
-    evidence: assessment?.evidence ?? [], unresolved, usage, status, reason };
-  if (report?.selfReview) output.selfReview = report.selfReview;
+    unresolved, usage, status, reason };
   if (report?.message) {
     output.message = report.message;
     output.questions = report.questions;
@@ -49,7 +45,7 @@ export function resultOf(state, workerExit) {
     const { outcome, abortedReason, error, errors = [], deniedActions = [], stderr } = result;
     const { code, exitCode } = workerExit ?? { code: workerResult.code, exitCode: result.exitCode };
     output.worker = { code, exitCode, outcome, abortedReason, error, errors, deniedActions };
-    if (stderr && !['ready_for_acceptance', 'completed'].includes(status)) output.worker.stderr = stderr;
+    if (stderr && !['planned', 'completed'].includes(status)) output.worker.stderr = stderr;
   }
   if (status === 'cancelled') output.abortedReason = 'user_interrupt';
   return output;

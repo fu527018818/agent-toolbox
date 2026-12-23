@@ -22,6 +22,13 @@ export async function until(condition) {
   assert.fail('Timed out waiting for worker state.');
 }
 
+// On Windows even the first rmdir may return EBUSY while a process releases
+// its working directory. Async rm retries that case as well as locked files.
+export async function removeFixture(root) {
+  assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
 export function workerFixture(t, cli) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-turn-'));
   // Both directions must bind their jobs even when Windows blocks .ps1 files.
@@ -31,7 +38,7 @@ export function workerFixture(t, cli) {
   t.after(async () => {
     for (const w of children) if (w.child.exitCode === null && !w.child.signalCode) w.child.kill();
     await Promise.all(children.map(w => w.closed));
-    if (path.dirname(root) === path.resolve(os.tmpdir())) fs.rmSync(root, { recursive: true, force: true });
+    await removeFixture(root);
   });
 
   // A real Windows executable exercises the CLI's normal spawn path, including

@@ -1,10 +1,12 @@
 # Lead and worker protocol
 
-Use the role mapping in the active skill. In collaboration the lead owns communication, decisions and acceptance. The worker owns investigation, implementation, testing and self-review.
+Use the role mapping in the active skill. The lead owns communication, decisions and delegation boundaries.
 
 ## Gemini in Codex App
 
-Follow the [Gemini skill](../../skills/codex-gemini-workflow/SKILL.md) for routing, authority and reporting. Only the desktop lead uses the [desktop interface](../../skills/codex-gemini-workflow/references/usage.md). In `delegate`, relay Gemini's work and skip the collaborative planning and acceptance steps below. In `collaborate`, apply the lead responsibilities. Wrapper flags in this protocol are internal to the workflow.
+Follow the [Gemini skill](../../skills/codex-gemini-workflow/SKILL.md) and [desktop interface](../../skills/codex-gemini-workflow/references/usage.md) for this workflow. The App decides whether to plan with Gemini and writes the final execution brief. Only the brief's `checks` require tests. Report every actual attempt. Full delegation relays the user's requirements. Completion goes directly to the App for reporting.
+
+The general worker planning, self-check, verification and acceptance instructions below apply to other worker workflows. They do not add a second review, verification pass or sign-off to Gemini.
 
 ## Before delegating
 
@@ -33,7 +35,7 @@ Resolve material product, architecture, public API, dependency and scope choices
 
 Give the worker the goal and observable acceptance criteria, allowed files and exclusions, settled decisions and evidence, expected checks, and what to report or escalate. Let it choose local implementation details. Require changed paths, commands with exit codes, self-check findings and blockers.
 
-Continue only the original session. The Gemini workflow binds it through a single-use ticket. Other workers use the exact session ID. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
+Continue only the original session. Use the exact session ID. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
 
 Run serially by default. Use at most two concurrent workers of the same provider for independent read-only work or edits in separate worktrees. Never edit overlapping files in parallel. A busy worker slot calls for waiting, not a model switch.
 

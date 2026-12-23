@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { resolveCodexBin } from './resolve-codex.mjs';
 import { parseTranscript } from '../../../shared/worker/result.mjs';
 import { normalizeRequest } from '../../../shared/worker/request.mjs';
 import { buildPrompt, buildWorkerPreamble } from '../../../shared/worker/prompt.mjs';
@@ -94,7 +95,7 @@ export function discoverConfigSuppressions(codexHome, { keepPlugins = false, kee
 
 export function buildCodexInvocation(options = {}, env = process.env) {
   const { mode, cwd, effort, keepSkills, rawPrompt, readOnly, review, sessionId, capacityThreshold } =
-    normalizeRequest(options, 'codex', EFFORTS, 'max');
+    normalizeRequest(options, 'codex', EFFORTS, 'high', 'high');
   const persist = mode === 'resume' ? true : Boolean(options.persist);
   const codexHome = resolveCodexHome(env);
   const existingDeveloperInstructions = readExistingDeveloperInstructions(codexHome);
@@ -126,7 +127,7 @@ export function buildCodexInvocation(options = {}, env = process.env) {
     args.push('-c', 'suppress_unstable_features_warning=true');
   }
   args.push('-c', 'notify=[]');
-  args.push('-c', `model_reasoning_effort="${effort}"`);
+  if (effort !== null) args.push('-c', `model_reasoning_effort="${effort}"`);
   if (preamble || inlineReviewFocus) {
     args.push('-c', `developer_instructions=${JSON.stringify(mergedDeveloperInstructions)}`);
   }
@@ -175,7 +176,7 @@ export function buildCodexInvocation(options = {}, env = process.env) {
   if (stdinPrompt !== null) args.push('-');
 
   return {
-    command: env.CODEX_BIN || 'codex',
+    command: resolveCodexBin(env, { cwd }),
     args,
     cwd,
     mode,

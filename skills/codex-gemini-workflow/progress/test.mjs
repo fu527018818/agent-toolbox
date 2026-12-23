@@ -173,24 +173,24 @@ test('diagnostic calls do not displace useful activity or leave a failed operati
   assert.equal(view.issues[0].reason, '找不到文件或目录');
 });
 
-test('rework resets later steps and a user decision is distinct from a tool failure', async t => {
+test('planning waits for an App brief, only declared tests add steps and a decision is distinct from a tool failure', async t => {
   const dir = temp(t), card = createProgress('t', process.cwd(), dir);
   const emit = eventStream(randomUUID(), event => card.update(event));
-  emit('workflow_started', 'workflow', 0, { mode: 'collaborate', action: 'execute' });
+  emit('workflow_started', 'workflow', 0, { mode: 'collaborate', action: 'plan' });
   emit('baseline_checked', 'baseline', 0, { valid: true });
-  emit('stage_completed', 'plan', 0, { outcome: 'ready', planTotal: 3 }, 'codex-sdk');
-  emit('stage_completed', 'execute', 1, { outcome: 'completed' }, 'gemini');
-  emit('checks_completed', 'checks', 1, { files: 1, checks: 2, failed: 1 }, 'gemini');
-  emit('stage_completed', 'inspect', 1);
-  emit('rework_required', 'rework', 1, { remaining: 4, findings: 1 }, 'codex-sdk');
-  emit('stage_completed', 'review', 1, { outcome: 'rework', findings: 1 }, 'codex-sdk');
+  emit('stage_completed', 'plan', 1, { outcome: 'completed' }, 'gemini');
+  card.update({ type: 'planned', stage: 'inspect', source: 'workflow', round: 1, data: {} },
+    { status: 'planned', stage: 'inspect' });
+  const waiting = readProgress(card.id, dir);
+  assert.deepEqual(waiting.steps.map(item => item.state), ['done', 'done', 'waiting', 'pending']);
+  assert.match(waiting.notice, /App 定稿/);
+  emit('workflow_started', 'workflow', 1, { mode: 'collaborate', action: 'execute', planned: true, resuming: true, gates: 2 });
   emit('stage_started', 'execute', 2, {}, 'gemini');
   await new Promise(resolve => setTimeout(resolve, 250));
   const active = readProgress(card.id, dir);
   assert.equal(active.checks, null);
-  assert.deepEqual(active.steps.map(item => item.state), ['done', 'done', 'active', 'pending', 'pending', 'pending', 'pending']);
-  assert.match(active.phase, /反馈/);
-  assert.ok(active.recent.some(row => row.text.includes('1 项失败')));
+  assert.deepEqual(active.steps.map(item => item.state), ['done', 'done', 'done', 'active', 'pending', 'pending']);
+  assert.match(active.phase, /执行任务/);
   emit('stage_completed', 'execute', 2, { outcome: 'completed' }, 'gemini');
   emit('stage_started', 'inspect', 2);
   card.update({ type: 'decision_required', stage: 'inspect', source: 'workflow', round: 2, data: {} },
@@ -298,28 +298,24 @@ test('registered stdio tools read only their task, expose an inline resource and
   emit('activity', 'execute', 1, { step: 1, tool: 'edit', status: 'completed', toolCalls: 1 }, 'gemini');
   emit('stage_started', 'inspect', 1);
   emit('checks_completed', 'checks', 1, { files: 1, checks: 2, failed: 0 }, 'gemini');
-  emit('stage_started', 'review', 1, {}, 'codex-sdk');
-  for (const status of ['in_progress', 'completed']) {
-    emit('activity', 'review', 1, { step: 1, tool: 'command_execution', status, toolCalls: 1 }, 'codex-sdk');
-  }
-  emit('stage_completed', 'review', 1, { findings: 0 }, 'codex-sdk');
-  emit('stage_started', 'verify', 1);
-  flow.update({ source: 'workflow', type: 'ready_for_acceptance', round: 1, data: {} },
-    { status: 'ready_for_acceptance', changedFiles: ['PRIVATE'] });
+  emit('activity', 'execute', 1, { step: 2, tool: 'command', status: 'completed', toolCalls: 2 }, 'gemini');
+  flow.update({ source: 'workflow', type: 'completed', round: 1, data: {} },
+    { status: 'completed', changedFiles: ['PRIVATE'] });
   const opened = await get(flow.id, 'show_progress');
   assert.deepEqual(opened.content, first.content);
   assert.equal(opened.structuredContent, undefined);
   assert.deepEqual(opened._meta, { progressId: flow.id });
   assert.equal(JSON.stringify(opened).length, JSON.stringify(first).length);
   const paused = (await get(opened._meta.progressId)).structuredContent;
-  assert.equal(paused.status, 'ready_for_acceptance');
+  assert.equal(paused.status, 'completed');
   for (const key of ['calls', 'failures', 'log', 'issues']) assert.ok(!(key in paused));
   assert.equal(readProgress(flow.id, data).log.length, 2);
-  assert.equal(paused.steps.at(-1).state, 'waiting');
-  assert.match(paused.notice, /无需你操作/);
+  assert.equal(paused.steps.at(-1).state, 'done');
+  assert.equal(paused.notice, '');
+  assert.deepEqual(paused.steps.map(s => s.key), ['baseline', 'execute', 'inspect']);
   assert.equal(paused.recent.filter(row => row.label === '编辑').length, 1);
   assert.equal(paused.recent.some(row => row.label === '命令'), false);
-  assert.ok(paused.recent.some(row => row.text === '核对验收条件'));
+  assert.ok(paused.recent.some(row => row.text === '核对工作区与结果'));
   flow.update({ type: 'cancelled', source: 'workflow', round: 1, data: { files: null } },
     { status: 'cancelled', changedFiles: [] });
   assert.equal((await get(flow.id)).structuredContent.files, null);

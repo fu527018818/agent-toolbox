@@ -1,24 +1,12 @@
 import { createInterface } from 'node:readline';
-import { isDeepStrictEqual } from 'node:util';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { createTranscript, summarize } from '../../../shared/worker/result.mjs';
-import { acquireSlot, rememberSession, sessionReadOnly } from '../../../shared/worker/state.mjs';
+import { workerProxyEnv, proxyRedactor } from '../../../shared/worker/windows-proxy.mjs';
+import { acquireSlot, rememberSession } from '../../../shared/worker/state.mjs';
 import { bindCodexTurn } from '../scripts/codex-turn.mjs';
 import { buildGeminiInvocation, geminiAdapter } from './gemini-adapter.mjs';
 import { spawnAgy } from './spawn-agy.mjs';
 import { createProbe } from '../scripts/retrieval-probe.mjs';
-
-// AGY reports cumulative counters. Never attribute an unknown delta to a turn.
-function turnUsage(current, previous) {
-  if (previous === undefined) return current;
-  if (!current || !previous) return null;
-  const delta = {};
-  for (const [key, value] of Object.entries(current)) {
-    const before = previous[key];
-    if (Number.isSafeInteger(value) && Number.isSafeInteger(before) && value >= before) delta[key] = value - before;
-  }
-  return Object.keys(delta).length ? delta : null;
-}
 
 // Private to the bound Windows Worker. Exiting it also closes the Job handle,
 // including on a broken parent pipe or while a descendant holds AGY's pipes.
@@ -26,8 +14,8 @@ export function serveTask(validateRequest) {
   if (!isMainEntry(new URL('./run-gemini.mjs', import.meta.url).href) ||
       process.env.CODEX_GEMINI_CHILD !== 'worker' || !process.send) throw new Error('Internal Worker only.');
   const env = { ...process.env, CODEX_GEMINI_CHILD: 'agy' };
-  let binding, child, settings, session, active, round, usage, lastTurn;
-  let closing = false, stopped = false, reusable = false;
+  let binding, child, session, active, round;
+  let closing = false, stopped = false;
 
   function end(message, code) {
     if (stopped) return;
@@ -56,16 +44,16 @@ export function serveTask(validateRequest) {
     const error = geminiAdapter.consume(result, event, data => {
       if (active.probe) data.retrieval = active.probe(data, event.step_update);
       send({ type: 'activity', ...data });
-    }, active.invocation.cwd, active.invocation.addDir);
+    }, active.invocation.cwd, active.invocation.addDir, active.invocation.checkCommands);
     active.complete = result.completed;
     return error;
   }
 
-  function receive(line, diagnostic) {
+  function receive(line, diagnostic, redact) {
     if (stopped || !line.trim()) return;
     if (diagnostic && geminiAdapter.isModelAtCapacityText(line)) throw new Error('model_at_capacity');
     if (!active) {
-      if (!diagnostic) throw new Error('Unexpected AGY output between requests.');
+      if (!diagnostic) throw new Error('Unexpected AGY output after result.');
       return;
     }
     const { transcript, invocation, started, timer } = active;
@@ -89,25 +77,19 @@ export function serveTask(validateRequest) {
       live: true, durationMs: Date.now() - started, stderr: active.stderr
     });
     if (result.ok && (!parsed.sessionId || parsed.sessionId !== session)) throw new Error('missing_or_changed_session');
-    if (result.ok && parsed.numTurns != null) {
-      if (!Number.isSafeInteger(parsed.numTurns) || parsed.numTurns <= (lastTurn ?? 0)) {
-        throw new Error('Stale AGY result.');
-      }
-      lastTurn = parsed.numTurns;
-    }
     if (result.ok) rememberSession('gemini', invocation, session);
-    result.usage = turnUsage(parsed.usage, usage);
-    usage = parsed.usage;
-    reusable = result.outcome === 'completed';
+    result.usage = parsed.usage;
     active = undefined;
-    send({ type: 'result', result });
+    send({ type: 'result', result: geminiAdapter.finalize(result, invocation, redact) });
   }
 
   function launch(invocation) {
     // acquireSlot releases on the dedicated Worker's exit, even on cancellation.
     acquireSlot('gemini');
+    const childEnv = workerProxyEnv(env);
+    const redact = proxyRedactor(childEnv);
     child = spawnAgy(invocation.command, invocation.args, {
-      cwd: invocation.cwd, env, windowsHide: true, stdio: 'pipe'
+      cwd: invocation.cwd, env: childEnv, windowsHide: true, stdio: 'pipe'
     });
     child.once('spawn', () => send({ type: 'activity', agyStarts: 1, agyReuses: 0 }));
     child.on('error', fail);
@@ -124,7 +106,8 @@ export function serveTask(validateRequest) {
       const lines = createInterface({ input: stream, crlfDelay: Infinity });
       lines.on('error', fail);
       lines.on('line', line => {
-        try { receive(line, stream === child.stderr); } catch (error) { fail(error); }
+        const diagnostic = stream === child.stderr;
+        try { receive(diagnostic ? redact(line) : line, diagnostic, redact); } catch (error) { fail(error); }
       });
     }
     child.stdout.once('close', () => {
@@ -147,21 +130,15 @@ export function serveTask(validateRequest) {
     }
     const options = message.request;
     validateRequest(options);
-    const { mode, sessionId, prompt, ...fixed } = options;
-    if (options.workflowMode !== 'collaborate' || options.taskAction !== 'execute' ||
+    const { mode, sessionId, prompt, taskAction } = options;
+    if (child || options.workflowMode !== 'collaborate' || !['plan', 'execute'].includes(taskAction) ||
         options.capacityThreshold !== 1 || options.progress !== true || !options.outputSchema ||
-        options.model || options.effort || options.dryRun || (mode === 'execute' && sessionId !== undefined) ||
-        typeof prompt !== 'string' || !prompt.trim()) throw new Error('Expected a collaborative write.');
+        options.model || (taskAction === 'plan' ? options.effort !== 'medium' : options.effort != null) ||
+        options.dryRun || (mode !== 'resume' && sessionId !== undefined) ||
+        typeof prompt !== 'string' || !prompt.trim()) throw new Error('Expected one collaborative request.');
     const invocation = buildGeminiInvocation(options, env);
-    const reuse = Boolean(child);
-    if (!reuse) {
-      settings = fixed;
-      session = invocation.sessionId;
-      launch(invocation);
-    } else if (!reusable || message.round !== round + 1 || !isDeepStrictEqual(fixed, settings) ||
-        mode !== 'resume' || sessionId !== session || sessionReadOnly('gemini', invocation.cwd, session)) {
-      throw new Error('Gemini task settings, session or permissions changed.');
-    }
+    session = invocation.sessionId;
+    launch(invocation);
     round = message.round;
     const started = Date.now();
     const transcript = createTranscript(consume);
@@ -176,7 +153,6 @@ export function serveTask(validateRequest) {
       binding.check();
       if (stopped || !process.connected) return;
       child.stdin.write(invocation.stdinPayload, 'utf8');
-      if (reuse) send({ type: 'activity', agyStarts: 0, agyReuses: 1 });
     });
   }
 

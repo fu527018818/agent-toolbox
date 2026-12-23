@@ -22,11 +22,11 @@ export function reviewTarget(value = {}) {
   return { uncommitted: !base && !commit, base: base?.trim(), commit: commit?.trim(), title };
 }
 
-export function normalizeRequest(options, provider, efforts, executionEffort) {
+export function normalizeRequest(options, provider, efforts, executionEffort, analyzeEffort = 'medium') {
   const mode = options.mode ?? 'analyze';
   if (!MODES.has(mode)) throw new Error(`Invalid mode "${mode}".`);
   if (options.dangerouslyBypass) throw new Error(`dangerouslyBypass is disabled in ${provider}-worker.`);
-  const defaultEffort = mode === 'analyze' ? 'medium' : mode === 'review' ? 'high' : executionEffort;
+  const defaultEffort = mode === 'analyze' ? analyzeEffort : mode === 'review' ? 'high' : executionEffort;
   const effort = options.effort ?? defaultEffort;
   if (effort !== null && !efforts.has(effort)) throw new Error(`Invalid effort "${effort}".`);
   const cwd = path.resolve(options.cwd || process.cwd());

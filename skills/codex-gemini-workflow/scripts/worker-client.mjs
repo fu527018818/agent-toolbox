@@ -4,12 +4,11 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { isMainEntry } from '../../../shared/worker/cli.mjs';
-import { digest } from './workspace.mjs';
 
 export const workerCli = fs.realpathSync(fileURLToPath(new URL('../worker/run-gemini.mjs', import.meta.url)));
 
 function verifyDirectories(request, task) {
-  const expected = task?.authorized && task.action === 'execute' ? task.additionalWorkspaces?.map(scope => scope.cwd) : undefined;
+  const expected = task?.authorized ? task.additionalWorkspaces?.map(scope => scope.cwd) : undefined;
   if (!isDeepStrictEqual(request.addDir, expected)) throw new Error('Gemini workspace scope changed.');
 }
 
@@ -63,7 +62,7 @@ export function runWorkerOnce(request, context, cli = workerCli) {
 export function createGeminiTask(binding) {
   const { signal, fail } = binding;
   const stopped = Promise.withResolvers();
-  let child, pending, scope, closing = false, closed = false, exitCode, cancelTimer;
+  let child, pending, closing = false, closed = false, exitCode, cancelTimer;
 
   function send(message) {
     if (!child.connected) return fail(new Error('Gemini Worker disconnected.'));
@@ -100,27 +99,24 @@ export function createGeminiTask(binding) {
     signal.throwIfAborted();
     verifyDirectories(request, task);
     if (pending || closing || closed || threadId !== binding.threadId || turnId !== binding.turnId ||
-        task.mode !== 'collaborate' || task.action !== 'execute' || request.cwd !== task.cwd ||
-        !task.authorized || (scope && scope !== digest(task))) throw new Error('Gemini task changed or unavailable.');
-    if (!child) {
-      scope = digest(task);
-      child = spawnWorker(workerCli, request.cwd, binding, ['ignore', 'ignore', 'ignore', 'ipc']);
-      signal.addEventListener('abort', cancel, { once: true });
-      child.on('message', receive);
-      child.on('error', fail);
-      child.once('disconnect', () => {
-        if (exitCode === undefined && !signal.aborted) fail(new Error('Gemini Worker disconnected. Inspect partial edits.'));
-      });
-      child.once('close', code => {
-        closed = true;
-        clearTimeout(cancelTimer);
-        signal.removeEventListener('abort', cancel);
-        if ((exitCode !== 0 || code !== 0) && !signal.aborted) fail(new Error('Unexpected Worker exit (' + code + ').'));
-        pending?.reject(signal.reason ?? new Error('Missing Gemini result.'));
-        pending = undefined;
-        stopped.resolve({ code, exitCode });
-      });
-    }
+        task.mode !== 'collaborate' || request.taskAction !== task.action || request.cwd !== task.cwd ||
+        !task.authorized || child) throw new Error('Gemini task changed or unavailable.');
+    child = spawnWorker(workerCli, request.cwd, binding, ['ignore', 'ignore', 'ignore', 'ipc']);
+    signal.addEventListener('abort', cancel, { once: true });
+    child.on('message', receive);
+    child.on('error', fail);
+    child.once('disconnect', () => {
+      if (exitCode === undefined && !signal.aborted) fail(new Error('Gemini Worker disconnected. Inspect partial edits.'));
+    });
+    child.once('close', code => {
+      closed = true;
+      clearTimeout(cancelTimer);
+      signal.removeEventListener('abort', cancel);
+      if ((exitCode !== 0 || code !== 0) && !signal.aborted) fail(new Error('Unexpected Worker exit (' + code + ').'));
+      pending?.reject(signal.reason ?? new Error('Missing Gemini result.'));
+      pending = undefined;
+      stopped.resolve({ code, exitCode });
+    });
     pending = { ...Promise.withResolvers(), round, activity };
     const { promise } = pending;
     send({ type: 'request', round, request, retrievalKey });

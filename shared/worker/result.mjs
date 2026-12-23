@@ -1,5 +1,5 @@
 // Decode each line once, keeping the final response instead of the full tool transcript.
-export function createTranscript(consume) {
+export function createTranscript(consume, maskFallback = text => text) {
   const result = {
     sessionId: null, lastMessage: '', usage: null, errors: [], completed: false, failed: false
   };
@@ -15,7 +15,7 @@ export function createTranscript(consume) {
       let event;
       try { event = JSON.parse(text); }
       catch {
-        fallback = (fallback + text + '\n').slice(0, 4000);
+        fallback = (fallback + maskFallback(text) + '\n').slice(0, 4000);
         return text;
       }
       if (!event || typeof event !== 'object') return;

@@ -55,7 +55,7 @@ function planUpdate(params) {
   return summary;
 }
 
-export function toolActivity(step, cwd, retry, addDir) {
+export function toolActivity(step, cwd, retry, addDir, checkCommands) {
   const info = step.tool_info;
   let params = info?.parameters;
   if (typeof params === 'string') {
@@ -63,7 +63,7 @@ export function toolActivity(step, cwd, retry, addDir) {
   }
   const name = step.tool_name ?? info?.name;
   const exit = info?.exit_code ?? info?.exitCode ??
-    (name === 'run_command' ? info?.output?.exit_code ?? info?.output?.exitCode : undefined);
+    (name === 'run_command' || !name ? info?.output?.exit_code ?? info?.output?.exitCode : undefined);
   const failed = Boolean(info?.error) || ['ERROR', 'FAILED'].includes(step.state) || (Number.isInteger(exit) && exit !== 0);
   const status = failed ? 'failed' : step.state === 'ACTIVE' ? 'in_progress' : step.state === 'DONE' ? 'completed' : undefined;
   const data = { status, step: step.step_index };
@@ -84,10 +84,13 @@ export function toolActivity(step, cwd, retry, addDir) {
       break;
     case 'run_command': {
       const command = params?.CommandLine ?? params?.commandLine ?? params?.command;
+      const gate = checkCommands?.indexOf(command) ?? -1;
+      if (gate >= 0) data.gate = gate;
       const operation = commandOperation(command);
       if (operation) data.operation = operation;
       tool = ['search', 'files', 'references', 'definitions', 'defaults', 'tests'].includes(operation) ? 'search' :
         ['test', 'vitest', 'jest', 'pytest', 'nodeTest', 'goTest', 'cargoTest'].includes(operation) ? 'test' : 'command';
+      if (gate >= 0) tool = 'test';
       if (typeof command === 'string' && command.trim()) key = JSON.stringify([name, params]);
       if (exit === 1 && !info?.error && typeof command === 'string' &&
           /^\s*(?:rg(?:\.exe)?|git\s+grep|grep)\s/i.test(command) && !/[&|;\r\n]/.test(command)) data.cause = 'noMatch';

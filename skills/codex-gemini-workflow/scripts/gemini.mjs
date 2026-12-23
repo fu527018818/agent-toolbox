@@ -1,10 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverInstalledSkills, extractReferencedSkills, findAgentsFiles } from '../../../hooks/skill-gate.mjs';
-import { delegateSchema, outputSchema, reportSchema } from './contracts.mjs';
+import { outputSchema, reportSchema } from './contracts.mjs';
 import { additionalContext, allowed, pathInstructions, projectPath, workspaces } from './workspace.mjs';
 
-const delegateOutput = JSON.stringify(outputSchema(delegateSchema));
 const reportOutput = JSON.stringify(outputSchema(reportSchema));
 
 function projectRules(task, paths) {
@@ -30,58 +29,60 @@ function projectRules(task, paths) {
   return { skills: [...required], agentsFiles: [...rules.keys()].map(file => file.replaceAll('\\', '/')) };
 }
 
-function writePrompt(task, plan, feedback, sessionId, extraPaths, message) {
-  const { goal, decisions, allowedPaths, excludedPaths, acceptance, checks, baseline } = task;
-  const delegated = task.mode === 'delegate';
-  const paths = sessionId || delegated ? workspaces(task).flatMap(scope =>
-    scope.allowedPaths.map(file => projectPath(task, scope, file))) : [];
-  const rules = projectRules(task, [...(plan?.paths ?? []), ...extraPaths, ...paths]);
-  const instructions = [
+function implementationPrompt(task, changedFiles, message) {
+  const { action, goal, decisions, allowedPaths, excludedPaths, acceptance, baseline, paths, instructions, checks = [] } = task;
+  const planning = action === 'plan';
+  const authorized = workspaces(task).flatMap(scope =>
+    scope.allowedPaths.map(file => projectPath(task, scope, file)));
+  const rules = projectRules(task, [...(paths ?? []), ...changedFiles, ...authorized]);
+  const context = { action, goal, decisions, allowedPaths, excludedPaths, protectedFiles: baseline.files.map(item => item.path),
+    acceptance, ...rules, additionalWorkspaces: additionalContext(task), userReply: message };
+  const common = [
+    'Respect allowedPaths, exclusions, protected files, AGENTS.md and required skills. Never stage, commit or push.',
     'agentsFiles lists existing AGENTS.md files found for the project roots and supplied paths. ' +
     'Check existence before reading any other AGENTS.md. Do not probe missing files with read_file.',
-    ...(task.additionalWorkspaces ? [pathInstructions] : [])
+    task.additionalWorkspaces ? pathInstructions : 'Use cwd-relative paths with forward slashes.',
+    'Return blocked with questions for decisions outside authorization. Otherwise return completed or failed with empty questions.',
+    'Put the full answer in message in the user’s language.'
   ];
-  const context = { goal, decisions, allowedPaths, excludedPaths, protectedFiles: baseline?.files.map(item => item.path),
-    acceptance, checks, ...rules, additionalWorkspaces: additionalContext(task) };
-  return delegated ? [
-    'You own this task. Answer the user directly in their language. Do not delegate or invoke workflows.',
-    'Investigate, choose the solution within authorization, implement, self-review, test and fix issues yourself. ' +
-      'Respect allowedPaths, exclusions, protected files, AGENTS.md and required skills. Never stage, commit, push or sign acceptance.',
-    'Never expand permissions. Return blocked with questions for decisions outside user authorization. ' +
-    'Otherwise return completed or failed with empty questions. Put the full answer in message. Report actual checks and exit codes only.',
-    ...instructions,
-    JSON.stringify({ ...context, action: task.action, userReply: message })
-  ].join('\n') : [
-    'Implement only the authorized task. Follow applicable AGENTS.md and use read_file on required skills before edits.',
-    'Do not edit protected files or skill directories, delegate, invoke workflows, sign acceptance, stage, commit or push.',
-    'Pause and return blockers for any new decision or scope conflict. Self-review the cumulative diff.',
-    'Run the requested checks. Report commands verbatim, exit codes, self-review and blockers.',
-    'List cumulative task changes still present in Git, including new files.',
-    ...instructions,
-    ...(!task.additionalWorkspaces ? ['Use cwd-relative paths with forward slashes.'] : []),
-    JSON.stringify({ ...context, plan, feedback })
+  if (planning) return [
+    'Read-only joint planning with Codex App. Do not edit, install packages or run tests. Return checks: [].',
+    'Investigate the project. Give the App concrete evidence, proposed steps and paths, risks, objections, and any useful optional checks.',
+    'The App decides the final brief. Stop after your proposal and wait for an explicit execution request.',
+    ...common, JSON.stringify(context)
+  ].join('\n');
+  return [
+    task.mode === 'delegate' ? 'You own this task. Choose the approach and implement within authorization.' :
+      'Execute the final Codex App brief now. It supersedes prior planning proposals. Choose local details within its scope.',
+    'Read required skills with read_file before edits. Report actual changes and blockers.',
+    checks.length ? 'Run only the exact test commands in checks. Explain any failure or missing command.' :
+      'No test gate. Do not run tests or add verification commands.',
+    'Report every check actually run in checks, in order, with its exact command and exit code, including failed attempts. ' +
+      'Return checks: [] if none ran. Never invent a result.',
+    ...common, JSON.stringify({ ...context, instructions, paths, checks })
   ].join('\n');
 }
 
-export function workerRequest(task, plan, feedback, sessionId, extraPaths = [], message) {
+export function workerRequest(task, sessionId, changedFiles = [], message) {
   const { cwd, goal, action, review } = task;
-  const delegated = task.mode === 'delegate';
-  const readOnly = delegated && action !== 'execute';
+  const readOnly = action !== 'execute';
+  const planning = action === 'plan';
   // The adapter already formats the review target for the initial review.
-  const prompt = readOnly ? [
+  const prompt = readOnly && !planning ? [
     'Do not install packages or run tests. Put the full answer in message, in the language of the user.',
     'If authorization or a decision is missing, return blocked with questions. Otherwise return completed or failed with questions: [].',
     'List only actual checks with exit codes.',
     JSON.stringify({ goal, action, review: sessionId ? review : undefined, userReply: message })
-  ].join('\n') : writePrompt(task, plan, feedback, sessionId, extraPaths, message);
+  ].join('\n') : implementationPrompt(task, changedFiles, message);
   return {
-    workflowMode: task.mode ?? 'collaborate', taskAction: task.action ?? 'execute',
-    mode: sessionId ? 'resume' : task.action ?? 'execute', ...(sessionId ? { sessionId } : {}),
+    workflowMode: task.mode, taskAction: action,
+    mode: sessionId ? 'resume' : planning ? 'analyze' : action, ...(sessionId ? { sessionId } : {}),
     ...(review && !sessionId ? { review } : {}),
     ...(readOnly ? { effort: action === 'review' ? 'high' : task.effort ?? 'medium' } : {}),
-    ...(!readOnly && task.additionalWorkspaces && { addDir: task.additionalWorkspaces.map(scope => scope.cwd) }),
+    ...(task.additionalWorkspaces && { addDir: task.additionalWorkspaces.map(scope => scope.cwd) }),
+    ...(task.checks?.length && { checkCommands: task.checks }),
     cwd, prompt, progress: true, readOnly, keepSkills: true, rawPrompt: false, capacityThreshold: 1,
     denyRules: ['command(regex:.*workflow\\.mjs.*)'],
-    outputSchema: delegated ? delegateOutput : reportOutput
+    outputSchema: reportOutput
   };
 }

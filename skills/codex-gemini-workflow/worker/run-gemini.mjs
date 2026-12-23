@@ -10,14 +10,14 @@ export * from '../../../shared/worker/prompt.mjs';
 export * from './gemini-adapter.mjs';
 
 export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } = {}) {
-  if (['sdk', 'agy'].includes(process.env.CODEX_GEMINI_CHILD)) throw new Error('Workflow children cannot delegate.');
+  if (process.env.CODEX_GEMINI_CHILD && process.env.CODEX_GEMINI_CHILD !== 'worker') throw new Error('Workflow children cannot delegate.');
   if (!options.dryRun && spawnFn === spawnAgy && !isMainEntry(import.meta.url)) {
     throw new Error('Internal Worker only. Use @gemini in Codex App.');
   }
   const adapter = options.progress && options.workflowMode === 'delegate' ? {
     ...geminiAdapter,
     consume: (result, event) => geminiAdapter.consume(result, event, data =>
-      process.stderr.write(JSON.stringify({ provider: 'gemini', ...data }) + '\n'), options.cwd, options.addDir)
+      process.stderr.write(JSON.stringify({ provider: 'gemini', ...data }) + '\n'), options.cwd, options.addDir, options.checkCommands)
   } : geminiAdapter;
   return runWorker(adapter, options, env, { spawnFn, bindTurn });
 }
@@ -25,15 +25,16 @@ export async function runGemini(options, env, { spawnFn = spawnAgy, bindTurn } =
 function validateRequest(options) {
   const { workflowMode = 'collaborate', taskAction = 'execute', mode, readOnly } = options;
   const writable = taskAction === 'execute';
+  const planning = workflowMode === 'collaborate' && taskAction === 'plan';
   const dirs = options.addDir;
-  if (dirs !== undefined && (!writable || !Array.isArray(dirs) || !dirs.length ||
+  if (dirs !== undefined && ((!writable && !planning) || !Array.isArray(dirs) || !dirs.length ||
       dirs.some(dir => typeof dir !== 'string' || !path.isAbsolute(dir) ||
         path.relative(fs.realpathSync.native(dir), dir) || !fs.existsSync(path.join(dir, '.git'))))) {
     throw new Error('Invalid additional workspace.');
   }
   if (!['delegate', 'collaborate'].includes(workflowMode) ||
-      !(writable || (workflowMode === 'delegate' && ['analyze', 'review'].includes(taskAction))) ||
-      ![taskAction, 'resume'].includes(mode) || readOnly !== !writable ||
+      !(writable || planning || (workflowMode === 'delegate' && ['analyze', 'review'].includes(taskAction))) ||
+      ![planning ? 'analyze' : taskAction, 'resume'].includes(mode) || readOnly !== !writable ||
       options.keepSkills !== true || options.rawPrompt !== false || options.sandbox === false ||
       options.keepMcp || options.allowCommands) {
     throw new Error('Invalid read-only or writable workflow request.');
@@ -43,7 +44,7 @@ function validateRequest(options) {
 if (isMainEntry(import.meta.url)) {
   if (process.env.CODEX_GEMINI_CHILD !== 'worker' || process.argv[2] !== '--codex-turn') {
     console.log(JSON.stringify({ ok: false, outcome: 'failed',
-      error: 'Internal Worker only. Use @gemini in Codex App. SDK children cannot delegate.' }));
+      error: 'Internal Worker only. Use @gemini in Codex App. Children cannot delegate.' }));
     process.exitCode = 1;
   } else if (process.send) {
     // The workflow's private IPC channel is scoped to this process tree.
