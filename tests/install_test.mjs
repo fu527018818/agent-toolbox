@@ -40,10 +40,11 @@ test('link selected skills, preserve local data, and repeat without replacing li
       [path.join(repository, 'install.mjs'), 'codex', 'cursor', 'claude', 'antigravity'],
       { env: environment, windowsHide: true, encoding: 'utf8' }));
     const first = invoke();
-    assert.equal(first.linked.filter(x => x.agent === 'codex').length, 9);
-    assert.deepEqual(first.linked.filter(x => x.skill === 'codex-gemini-workflow').map(x => x.agent), ['codex']);
-    assert.equal(first.linked.filter(x => x.agent === 'cursor').length, 6);
-    assert.equal(first.linked.filter(x => x.agent === 'claude').length, 6);
+    const shared = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'test-engineering', 'tidy-code'];
+    const linkedSkills = agent => first.linked.filter(x => x.agent === agent).map(x => x.skill).sort();
+    assert.deepEqual(linkedSkills('codex'), [...shared, 'claude-consult', 'claude-web', 'codex-gemini-workflow'].sort());
+    assert.deepEqual(linkedSkills('cursor'), shared);
+    assert.deepEqual(linkedSkills('claude'), shared);
     assert.equal(first.configured.length, process.platform === 'win32' ? 3 : 1);
     const configText = await fs.readFile(codexConfig, 'utf8');
     assert.ok(configText.includes(personal));
@@ -53,7 +54,8 @@ test('link selected skills, preserve local data, and repeat without replacing li
       assert.equal(configText.match(/\[mcp_servers\.gemini_progress\]/g)?.length, 1);
     } else assert.equal(configText, personal);
     assert.equal(first.configured[0].agent, 'antigravity');
-    assert.equal(first.configured[0].skills.length, 7);
+    const antigravity = [...shared, 'codex-worker'].sort();
+    assert.deepEqual([...first.configured[0].skills].sort(), antigravity);
     for (const item of first.linked) {
       assert.equal(await fs.realpath(item.target), await fs.realpath(item.source));
       assert.equal((await fs.lstat(item.target)).isSymbolicLink(), true);
@@ -80,20 +82,15 @@ test('link selected skills, preserve local data, and repeat without replacing li
     }
     assert.equal(agyConfig.entries.length, 2);
     assert.deepEqual(agyConfig.entries[0], { path: '~/personal-skills' });
-    assert.equal(agyConfig.entries[1].include_only.includes('codex-worker'), true);
-    assert.equal(agyConfig.entries[1].include_only.includes('gemini-worker'), false);
-    assert.equal(agyConfig.entries[1].include_only.includes('codex-gemini-workflow'), false);
-    assert.equal(agyConfig.entries[1].include_only.includes('claude-consult'), false);
-    assert.equal(agyConfig.entries[1].include_only.includes('claude-web'), false);
+    assert.deepEqual([...agyConfig.entries[1].include_only].sort(), antigravity);
 
     // The remote catalog includes only the shared SKILL.md files. Exercise the
     // same sources through every local entry point, including directory links.
     const catalog = JSON.parse(await fs.readFile(path.join(repository, 'server', 'skills.json'), 'utf8'));
-    assert.ok(catalog.includes('test-engineering'));
+    assert.deepEqual([...catalog].sort(), shared);
     const sharedFiles = new Set(catalog.map(name => name + '/SKILL.md'));
     const roots = [codexSkills, cursorSkills, path.join(fixture, '.claude', 'skills'), agyConfig.entries[1].path];
     for (const name of catalog) {
-      assert.ok(agyConfig.entries[1].include_only.includes(name), name);
       const relative = name + '/SKILL.md';
       const source = await fs.readFile(path.join(repository, 'skills', relative));
       for (const root of roots) {

@@ -19,7 +19,7 @@ Select by deliverable. Combine modes when explicitly requested. No mode requires
 - `CASES` — design cases with preconditions, actions and expected outcomes. Answer in the conversation unless a written artifact is requested.
 - `IMPLEMENT` — add or change the requested tests and supporting fixtures within scope. Editing production code requires its own authorization.
 - `AUDIT` — review existing coverage, assertions, isolation and reliability. Report evidence and missing checks. Leave files unchanged.
-- `VERIFY` — run the requested suite within the permitted environment and assess the results. A failed run alone gives no authority to edit.
+- `VERIFY` — run the requested checks and assess the results. Report uncovered risks without adding tests, expanding the run or editing files.
 
 Honor project instructions and the worker brief, including required checks, command limits, permitted writes and exclusions. Report a blocked check and its consequence. A focused run cannot replace a required suite.
 
@@ -29,13 +29,16 @@ Use `concise-plan-docs` for planning documents and `decision-lock` for settled d
 
 Derive expected results from the user's decisions and the governing contract. Trace the relevant production paths and existing tests. A legacy assertion, snapshot or implementation quirk can contradict the requirement. Flag unresolved expectations before encoding them.
 
-Keep a compact coverage matrix proportional to the task. One line can cover a single regression. For a larger scope, map each requirement and risk to its cases, observable outcomes, existing tests and gaps. Distinguish cases designed, implemented, executed and passing.
+Prioritize failures by impact and likelihood. When a shared contract, state or fixture changes, consider which existing callers and behaviors could regress. Keep the assessment within the requested scope.
+
+One line can cover a single regression. For larger tasks, map each risk to its cases, observable outcomes, existing coverage and gaps. Distinguish cases designed, implemented, executed and passing.
 
 - Choose representative inputs from each group with distinct behavior. Check both sides of meaningful limits and the limit itself.
+- When conditions interact, cover combinations that change the result or expose a rule taking precedence. Avoid repeating the same check at the same boundary. Keep checks at different boundaries when they catch different failures.
 - Follow supported state transitions, including repeated actions, rejection and recovery where relevant. Identify what must remain unchanged on failure.
 - Include applicable non-functional risks such as latency, resource use and concurrency. State the workload, conditions and acceptance criterion where known.
 
-Where the project uses test case IDs, preserve existing IDs, append new ones after the highest assigned ID and retain gaps. Otherwise follow local naming conventions without introducing numbering.
+Follow the project's naming and ID conventions. Preserve stable IDs and avoid introducing numbering where none exists.
 
 In an audit, trace each claimed check to the assertion that would fail. Cite the test location, the defect it could miss and the smallest check that would expose it. Distinguish an observed failure from a suspected gap.
 
@@ -57,7 +60,8 @@ For a write, read the result back independently and check required side effects 
 
 - Give each test its own data and resources. Register cleanup as soon as each resource is acquired so partial setup and failed assertions leave no leaks. Restore shared settings and release only resources the test owns.
 - Report cleanup errors even when the test also fails. Preserve the original failure and identify anything left behind.
-- Control time, randomness and scheduling where they affect the result. Await completion signals or poll an observable condition with a bounded timeout. Avoid fixed sleeps.
+- Control time, randomness and scheduling where they affect the result. Await signals or poll observable conditions with bounded timeouts. Avoid fixed sleeps.
+- For a race, confirm the competing operation reached the relevant point before releasing the paused one. Starting a second task alone does not establish overlap.
 - Preserve failed attempts, seeds and relevant diagnostics. Use reruns to investigate order, timing or shared state. A later pass cannot erase an earlier failure.
 
 ## Verify and report
@@ -66,6 +70,6 @@ Run the requested checks and inspect fresh structured results for that invocatio
 
 Never weaken an assertion, hide a failure, narrow discovery, refresh expected output or add a skip merely to get a passing run. Correct a genuinely wrong expectation only with authoritative contract evidence and permission to edit. Cite the evidence and explain the correction.
 
-Report what each verified level establishes. Distinguish `unit`, `component`, `mock/e2e` and `real environment` results. Name simulated dependencies and unchecked boundaries. A browser flow against mocked responses leaves the live integration unverified.
+Describe the behavior exercised and its scope separately from which dependencies were real or simulated. State what remains unverified. For example, a real CLI process using a stubbed API can verify argument handling while leaving the live service contract untested.
 
 Give the changed paths or findings, exact commands, exit codes and relevant results. Separate product failures from test or environment failures where the evidence permits. Identify unresolved risks and the next check needed to settle each material gap.
