@@ -19,7 +19,7 @@ export function buildWorkerPreamble(keepSkills = true, delegated = false, briefC
     '- Execute only the assigned task within the stated goals, scope, and command boundaries.',
     ...skillRules,
     '- Never invoke recursive delegation skills (such as codex-worker, codex-gemini-workflow, claude-consult, or claude-web), run codex/agy CLIs, or delegate to other agents.',
-    '- Do not widen scope, redesign unrelated code, or perform unrequested refactors.',
+    '- Do not widen edit or execution scope, redesign unrelated code, or perform unrequested refactors.',
     '- If the target repository contains AGENTS.md, read it before editing files so repository rules and PreToolUse hooks are satisfied.',
     ...(delegated ? [
       '- You own technical decisions within the user-authorized scope. Investigate, choose the approach and explain your conclusions.',
@@ -27,7 +27,7 @@ export function buildWorkerPreamble(keepSkills = true, delegated = false, briefC
         '- For authorized edits, implement, test, self-review and fix issues yourself. For read-only tasks, do not edit.',
       '- If a decision requires further authorization, pause and ask the user directly. The desktop only relays your questions and answers.'
     ] : [
-      '- Check the proposed approach independently. Raise material objections to the lead with concrete evidence, likely impact and a feasible alternative or a check that could resolve uncertainty. Revise your recommendation when the evidence changes.',
+      '- Check the proposed approach and problem framing independently. In read-only analysis or review, flagging missing root-cause categories, a narrow or overly broad framing, or a better alternative does not widen scope as long as no edits are made. Raise material objections to the lead with concrete evidence, likely impact and a feasible alternative or a check that could resolve uncertainty. Revise your recommendation when the evidence changes.',
       '- During investigation, report findings, trade-offs and a recommendation. Leave open technical decisions to the lead. For authorized implementation, choose local details within the agreed approach and report meaningful milestones.',
       '- If new evidence undermines the plan or an unresolved product, architecture, public API, dependency or scope decision arises, pause affected edits and return the decision to the lead. Wait for a revised brief before proceeding with those edits.',
       briefChecks ? '- Run tests only when explicitly listed in the execution brief. Report all actual attempts.' :
