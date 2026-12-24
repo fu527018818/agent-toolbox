@@ -113,10 +113,14 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
         assert.equal(preamble, expected);
       }
       if (codex) {
+        assert.match(preamble, /Do not widen edit or execution scope/);
+        assert.match(preamble, /In read-only analysis or review, flagging missing root-cause categories/);
         assert.match(preamble, /run the relevant verification commands/);
         const policy = writable ? 'workspace-write' : 'read-only';
         assert.ok(preview.args.includes(policy) || preview.args.includes(`sandbox_mode="${policy}"`));
       } else {
+        assert.match(preamble, /Do not widen edit or execution scope/);
+        assert.match(preamble, /In read-only analysis or review, flagging missing root-cause categories/);
         assert.match(preamble, /Run tests only when explicitly listed/);
         assert.doesNotMatch(preamble, /run the relevant verification commands/);
         assert.equal(preview.args.includes('accept-edits'), writable);
