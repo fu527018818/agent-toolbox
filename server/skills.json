@@ -4,5 +4,6 @@
   "concise-plan-docs",
   "decision-lock",
   "test-engineering",
-  "tidy-code"
+  "tidy-code",
+  "ui-style-audit"
 ]

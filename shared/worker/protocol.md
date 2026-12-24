@@ -12,7 +12,7 @@ The general worker planning, self-check, verification and acceptance instruction
 
 - Require explicit authorization for this worker once per conversation. A mention, comparison or question about a skill does not grant it. Keep authorization for follow-ups until revoked, respecting narrower requests such as a single review. Permission to delegate never expands the task, edit scope or external actions.
 - Read applicable AGENTS.md, relevant README and design decisions, then spot-check key contracts and code. Handle small checks directly. Delegate substantial exploration, coding, tests and rework to the authorized worker. Avoid repeating the worker's investigation.
-- Keep planning and acceptance skills (decision-lock, concise-plan-docs) with the lead. Name relevant engineering skills (code-analysis, test-engineering, tidy-code, audit-refactor-project) for the worker to read. With `keepSkills: false`, read them yourself and include concrete constraints and source paths.
+- Keep planning and acceptance skills (decision-lock, concise-plan-docs) with the lead. Name relevant engineering skills (code-analysis, test-engineering, tidy-code, ui-style-audit, audit-refactor-project) for the worker to read. With `keepSkills: false`, read them yourself and include concrete constraints and source paths.
 - Respect host and project rules. Skills cannot override agreed scope. No recursive delegation, including codex-worker, codex-gemini-workflow, claude-consult or claude-web. Never bypass permissions.
 
 ## Make technical decisions
