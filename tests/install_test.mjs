@@ -40,7 +40,7 @@ test('link selected skills, preserve local data, and repeat without replacing li
       [path.join(repository, 'install.mjs'), 'codex', 'cursor', 'claude', 'antigravity'],
       { env: environment, windowsHide: true, encoding: 'utf8' }));
     const first = invoke();
-    const shared = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'test-engineering', 'tidy-code'];
+    const shared = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'test-engineering', 'tidy-code', 'ui-style-audit'];
     const linkedSkills = agent => first.linked.filter(x => x.agent === agent).map(x => x.skill).sort();
     assert.deepEqual(linkedSkills('codex'), [...shared, 'claude-consult', 'claude-web', 'codex-gemini-workflow'].sort());
     assert.deepEqual(linkedSkills('cursor'), shared);

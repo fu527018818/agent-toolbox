@@ -1,0 +1,4 @@
+interface:
+  display_name: "UI Style Audit"
+  short_description: "Diagnose UI rendering issues and verify visual fixes"
+  default_prompt: "Use $ui-style-audit to diagnose, fix within scope, or verify the requested UI behavior and report what the evidence establishes."
