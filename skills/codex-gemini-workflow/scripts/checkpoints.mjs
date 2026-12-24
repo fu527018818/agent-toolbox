@@ -31,7 +31,7 @@ function ensureDirectory(roots, directory = defaultDirectory) {
   return dir;
 }
 
-// Only write-capable work and desktop acceptance take this lock. Hold it
+// Only write-capable work take this lock. Hold it
 // through inspection and handoff. A later write invalidates earlier tickets
 // even if the Worker fails or the final Git bytes happen to be identical.
 export function reserveWorkspace(runtime, previousId) {
@@ -64,10 +64,9 @@ export function beginWrite(runtime) {
   for (const file of runtime.writeFiles) fs.writeFileSync(file, runtime.writeId, { mode: 0o600, flush: true });
 }
 
-// Bind the desktop's planned paths without storing them on disk. Tickets
-// issued before this field was added keep their original digest.
-function pauseDigest({ workflowId, plannedPaths = [] }, threadId, task, data) {
-  return digest([workflowId, threadId, task, data, ...plannedPaths]);
+// Version the digest so old review/acceptance checkpoints cannot authorize a new workflow.
+function pauseDigest({ workflowId }, threadId, task, data) {
+  return digest([2, workflowId, threadId, task, data]);
 }
 
 // MemorySaver owns all supersteps. Persist only an interrupted frontier, never
@@ -77,15 +76,15 @@ export async function savePause(saver, config, kind, context) {
   const { roundsUsed, sessionId, expected, ...routing } = checkpoint.channel_values;
   const [write] = pendingWrites;
   if (!expected || pendingWrites.length !== 1 || write[1] !== '__interrupt__' || write[2].length !== 1 ||
-      write[2][0].value !== kind || !['acceptance', 'decision', 'needs_review', 'followup'].includes(kind) ||
+      write[2][0].value !== kind || !['plan_ready', 'followup'].includes(kind) ||
       Object.keys(routing).some(key => routing[key] !== undefined && key !== '__pregel_tasks' && key !== 'branch:to:' + kind) ||
-      routing.__pregel_tasks?.length || !['plan', 'inspect', 'review', 'verify'].includes(routing['branch:to:' + kind])) {
+      routing.__pregel_tasks?.length || routing['branch:to:' + kind] !== 'inspect') {
     throw new Error('Unexpected checkpoint frontier. Inspect the workspace.');
   }
-  const { workflowId, task, threadId, turnId, writeId = null, directory, plannedPaths } = context;
+  const { workflowId, task, threadId, turnId, writeId = null, directory } = context;
   if (task.action === 'execute' && roundsUsed && !writeId) throw new Error('Missing workspace write ID.');
   const data = { checkpoint, metadata, write, turnId, writeId };
-  const ticket = { workflowId, mode: task.mode, taskAction: task.action, roundsUsed, sessionId, plannedPaths,
+  const ticket = { workflowId, mode: task.mode, taskAction: task.action, roundsUsed, sessionId,
     checkpoint: pauseDigest(context, threadId, task, data) };
   const file = checkpointFile(ticket, directory);
   ensureDirectory(task.baseline ? workspaceRoots(task) : [context.root], directory);
@@ -102,9 +101,7 @@ export function readPause(ticket, { task, threadId, directory }) {
   try { data = JSON.parse(fs.readFileSync(checkpointFile(ticket, directory), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return; throw error; }
   if (pauseDigest(ticket, threadId, task, data) !== ticket.checkpoint) {
-    const { mode, action, ...legacy } = task;
-    if (ticket.mode || mode !== 'collaborate' || action !== 'execute' ||
-        pauseDigest(ticket, threadId, legacy, data) !== ticket.checkpoint) return;
+    return;
   }
   const { roundsUsed, sessionId } = data.checkpoint.channel_values;
   if (roundsUsed !== ticket.roundsUsed || sessionId !== ticket.sessionId) return;

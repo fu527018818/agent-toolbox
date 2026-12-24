@@ -3,19 +3,74 @@ import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { resolveCodexBin } from '../scripts/resolve-codex.mjs';
 import {
   WORKER_PREAMBLE,
   buildCodexInvocation,
-  buildWindowsDeveloperGuidance,
   discoverConfigSuppressions,
-  discoverDefaultEffort,
-  discoverDefaultModel,
   parseJsonlOutput,
   readExistingDeveloperInstructions,
-  resolveCodexBin,
-  runCodex,
-  withRipgrepOnPath
+  runCodex
 } from '../scripts/run-codex.mjs';
+
+test('Codex command names and overrides remain unchanged outside Windows', () => {
+  assert.equal(resolveCodexBin({}, { platform: 'linux' }), 'codex');
+  assert.equal(resolveCodexBin({ CODEX_BIN: './local-cli' }, { platform: 'darwin' }), './local-cli');
+});
+
+test('Windows resolves explicit CLI and executable PATH entries before Desktop', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-path-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const dir = path.join(cwd, 'real cli');
+  await fs.mkdir(dir);
+  await fs.writeFile(path.join(cwd, 'codex.cmd'), '');
+  const exe = path.join(dir, 'codex.exe');
+  const local = path.join(cwd, 'custom.exe');
+  await fs.writeFile(exe, '');
+  await fs.writeFile(local, '');
+  const env = { Path: cwd + ';"' + dir + '"' };
+  let probes = 0;
+  const opts = { platform: 'win32', cwd, windowsAppsDir: cwd, probe() { probes++; return { status: 1 }; } };
+  assert.equal(resolveCodexBin({ ...env, CODEX_BIN: './custom.exe' }, opts), local);
+  assert.equal(resolveCodexBin({ ...env, CODEX_BIN: '"' + local + '"' }, opts), local);
+  assert.equal(resolveCodexBin({ ...env, CODEX_BIN: 'custom' }, opts), local);
+  assert.throws(() => resolveCodexBin({ ...env, CODEX_BIN: 'missing.exe' }, opts), /configured.*CODEX_BIN/);
+  assert.equal(resolveCodexBin(env, opts), exe);
+  assert.equal(probes, 0);
+});
+
+test('Windows skips .cmd shims, prefers the registered package and falls back by numeric version', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-desktop-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const env = { PATH: cwd };
+  await fs.writeFile(path.join(cwd, 'codex.cmd'), '');
+  async function install(version) {
+    const pkg = path.join(cwd, 'OpenAI.Codex_' + version + '_x64__test');
+    const exe = path.join(pkg, 'app', 'resources', 'codex.exe');
+    await fs.mkdir(path.dirname(exe), { recursive: true });
+    await fs.writeFile(exe, '');
+    return { pkg, exe };
+  }
+  const registered = await install('1.9.0.0');
+  const latest = await install('1.10.0.0');
+  await fs.mkdir(path.join(cwd, 'OpenAI.Codex_1.11.0.0_x64__test'));
+  let query;
+  const opts = { platform: 'win32', cwd, windowsAppsDir: cwd, probe(...args) {
+    query = args;
+    return { status: 0, stdout: cwd + '\r\n' + registered.pkg + '\r\n' };
+  } };
+  assert.equal(resolveCodexBin(env, opts), registered.exe);
+  assert.ok(path.win32.isAbsolute(query[0]));
+  assert.match(query[1].at(-1), /Get-AppxPackage -Name OpenAI\.Codex/);
+  assert.ok(query[2].windowsHide && query[2].timeout > 0);
+  opts.probe = () => ({ status: null, error: new Error('timeout') });
+  assert.equal(resolveCodexBin(env, opts), latest.exe);
+  opts.probe = () => { throw new Error('unavailable'); };
+  assert.equal(resolveCodexBin(env, opts), latest.exe);
+  opts.windowsAppsDir = latest.exe; // directory listing is unavailable
+  await fs.writeFile(path.join(cwd, 'codex.exe'), '');
+  assert.throws(() => resolveCodexBin({ PATH: '.' }, opts), /CODEX_BIN.*Codex Desktop/);
+});
 
 test('discoverConfigSuppressions finds plugins and mcp servers without touching config.toml', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-cfg-'));
@@ -71,12 +126,10 @@ test('readExistingDeveloperInstructions parses top-level TOML strings and ignore
 
 test('buildCodexInvocation enables non-recursive skills by default and supports keepSkills: false isolation', async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-inv-'));
-  const env = { ...process.env, CODEX_HOME: tmp };
+  const env = { ...process.env, CODEX_HOME: tmp, CODEX_BIN: process.execPath };
   const blockedSkillsConfig = 'skills.config=[{name="codex-worker",enabled=false},{name="codex-gemini-workflow",enabled=false},{name="claude-consult",enabled=false},{name="claude-web",enabled=false}]';
   try {
     await fs.writeFile(path.join(tmp, 'config.toml'), [
-      'model = "gpt-6.3-astra"',
-      'model_reasoning_effort = "medium"',
       'developer_instructions = \'\'\'',
       'Host shell rule.',
       '\'\'\'',
@@ -91,12 +144,9 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
     };
 
     const analyze = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Read README.' }, env);
-    assert.equal(analyze.model, 'gpt-6.3-astra');
-    assert.equal(analyze.effort, 'medium');
-    assert.equal(analyze.serviceTier, null);
-    assert.equal(analyze.args.includes('-m'), false);
-    assert.equal(analyze.args.some(arg => arg.startsWith('model_reasoning_effort=')), false);
-    assert.equal(analyze.args.some(arg => arg.startsWith('service_tier=')), false);
+    assert.equal(analyze.command, process.execPath);
+    assert.equal(analyze.effort, 'high');
+    assert.ok(analyze.args.includes('model_reasoning_effort="high"'));
     assert.equal(analyze.persist, false);
     assert.equal(analyze.capacityThreshold, 2);
     assert.ok(analyze.args.includes('-s'));
@@ -124,9 +174,8 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       persist: true,
       worktree: true
     }, env);
-    assert.equal(execute.model, 'gpt-6.3-astra');
-    assert.equal(execute.effort, 'medium');
-    assert.equal(execute.serviceTier, null);
+    assert.equal(execute.effort, 'high');
+    assert.ok(execute.args.includes('model_reasoning_effort="high"'));
     assert.equal(execute.args[execute.args.indexOf('-s') + 1], 'workspace-write');
     assert.equal(execute.args.includes('--ephemeral'), false);
     assert.ok(execute.args.includes('--worktree'));
@@ -139,9 +188,8 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
       cwd: tmp,
       review: { base: 'main' }
     }, env);
-    assert.equal(review.model, 'gpt-6.3-astra');
-    assert.equal(review.effort, 'medium');
-    assert.equal(review.serviceTier, null);
+    assert.equal(review.effort, 'high');
+    assert.ok(review.args.includes('model_reasoning_effort="high"'));
     assert.equal(review.args[0], 'exec');
     assert.equal(review.args[1], 'review');
     assert.equal(review.args.includes('-s'), false);
@@ -203,27 +251,34 @@ test('buildCodexInvocation enables non-recursive skills by default and supports 
     assert.ok(raw.args.includes(blockedSkillsConfig));
     assert.equal(raw.args.includes('skip_host_skill_discovery'), false);
 
-    const custom = buildCodexInvocation({
-      mode: 'analyze',
-      cwd: tmp,
-      prompt: 'Override defaults.',
-      model: 'gpt-6.2-sol',
-      effort: 'max',
-      serviceTier: 'priority'
-    }, env);
-    assert.equal(custom.model, 'gpt-6.2-sol');
-    assert.equal(custom.effort, 'max');
-    assert.equal(custom.serviceTier, 'priority');
-    assert.equal(custom.args[custom.args.indexOf('-m') + 1], 'gpt-6.2-sol');
-    assert.ok(custom.args.includes('model_reasoning_effort="max"'));
-    assert.ok(custom.args.includes('service_tier="priority"'));
-
     assert.throws(() => buildCodexInvocation({ mode: 'resume', cwd: tmp, prompt: 'hi' }, env), /explicit sessionId/);
     assert.throws(() => buildCodexInvocation({ mode: 'resume', cwd: tmp, sessionId: '--last', prompt: 'hi' }, env), /explicit sessionId/);
     assert.throws(() => buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'hi', dangerouslyBypass: true }, env), /disabled/);
     assert.throws(() => buildCodexInvocation({ mode: 'review', cwd: tmp, review: { uncommitted: true, base: 'main' } }, env), /at most one/);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('execute and resume default effort to high unless the caller selects a tier', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-effort-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const env = { CODEX_HOME: cwd, CODEX_BIN: process.execPath };
+  await fs.writeFile(path.join(cwd, 'config.toml'), 'model_reasoning_effort = "max"\n');
+  const resume = { mode: 'resume', sessionId: 'exact-session' };
+  for (const request of [{ mode: 'execute' }, { ...resume, readOnly: false }, { ...resume, readOnly: true }]) {
+    const preview = effort => runCodex({ cwd, prompt: 'Continue.', dryRun: true, ...request, effort }, env);
+    const overrides = result => result.args.filter(arg => arg.startsWith('model_reasoning_effort='));
+    const implicit = await preview();
+    assert.equal(implicit.effort, 'high');
+    assert.deepEqual(overrides(implicit), ['model_reasoning_effort="high"']);
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max']) {
+      const explicit = await preview(effort);
+      assert.equal(explicit.effort, effort);
+      assert.deepEqual(overrides(explicit), [`model_reasoning_effort="${effort}"`]);
+      assert.equal(explicit.readOnly, implicit.readOnly);
+    }
+    await assert.rejects(preview('invalid'), /Invalid effort/);
   }
 });
 
@@ -267,75 +322,6 @@ test('runCodex aborts immediately on repeated model-at-capacity errors and ignor
     assert.equal(res.sessionId, 'tid-cap');
     assert.ok(elapsed < 10000, `Expected immediate abort, took ${elapsed} ms`);
     assert.ok(res.errors.some(e => /model-at-capacity/i.test(e)));
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('resolveCodexBin respects CODEX_BIN and falls back to latest Windows Codex Desktop binary', async () => {
-  assert.equal(resolveCodexBin({ CODEX_BIN: '/custom/codex' }, { platform: 'win32', checkPath: false }), '/custom/codex');
-  assert.equal(resolveCodexBin({}, { platform: 'linux', checkPath: false }), 'codex');
-
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-bin-'));
-  try {
-    const older = path.join(tmp, 'OpenAI.Codex_26.1000.1.0_x64__abc', 'app', 'resources');
-    const newer = path.join(tmp, 'OpenAI.Codex_26.1120.6357.0_x64__abc', 'app', 'resources');
-    await fs.mkdir(older, { recursive: true });
-    await fs.mkdir(newer, { recursive: true });
-    await fs.writeFile(path.join(older, 'codex.exe'), '');
-    await fs.writeFile(path.join(newer, 'codex.exe'), '');
-
-    const resolved = resolveCodexBin({}, { platform: 'win32', windowsAppsDir: tmp, checkPath: false, queryAppx: false });
-    assert.equal(resolved, path.join(newer, 'codex.exe'));
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('discoverDefaultModel and discoverDefaultEffort read top-level config.toml values and ignore sections', async () => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-model-'));
-  try {
-    assert.equal(discoverDefaultModel(tmp), null);
-    assert.equal(discoverDefaultEffort(tmp), null);
-    await fs.writeFile(path.join(tmp, 'config.toml'), 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "low"\n[desktop]\nmodel = "ignored"\nmodel_reasoning_effort = "max"\n');
-    assert.equal(discoverDefaultModel(tmp), 'gpt-6.3-astra');
-    assert.equal(discoverDefaultEffort(tmp), 'low');
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('withRipgrepOnPath appends sibling rg.exe dir on Windows without mutating input env', async () => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-rg-'));
-  try {
-    const codexExe = path.join(tmp, 'codex.exe');
-    const rgExe = path.join(tmp, 'rg.exe');
-    await fs.writeFile(codexExe, '');
-    await fs.writeFile(rgExe, '');
-
-    const baseEnv = { Path: 'C:\\Windows\\System32' };
-    const updated = withRipgrepOnPath(baseEnv, codexExe, { platform: 'win32', checkPath: false });
-    assert.notEqual(updated, baseEnv);
-    assert.equal(baseEnv.Path, 'C:\\Windows\\System32');
-    assert.equal(updated.Path, `C:\\Windows\\System32;${tmp}`);
-    assert.equal(withRipgrepOnPath(baseEnv, codexExe, { platform: 'linux', checkPath: false }), baseEnv);
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('buildCodexInvocation injects Windows guidance only into developer_instructions on win32', async () => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worker-win-'));
-  const env = { ...process.env, CODEX_HOME: tmp };
-  try {
-    const winInv = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Check.', platform: 'win32' }, env);
-    const winDevInst = JSON.parse(winInv.args.find(a => a.startsWith('developer_instructions=')).slice('developer_instructions='.length));
-    assert.ok(winDevInst.includes(buildWindowsDeveloperGuidance()));
-    assert.equal(winInv.stdinPrompt.includes('Windows shell & search rules:'), false);
-
-    const linuxInv = buildCodexInvocation({ mode: 'analyze', cwd: tmp, prompt: 'Check.', platform: 'linux' }, env);
-    const linuxDevInst = JSON.parse(linuxInv.args.find(a => a.startsWith('developer_instructions=')).slice('developer_instructions='.length));
-    assert.equal(linuxDevInst.includes('Windows shell & search rules:'), false);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

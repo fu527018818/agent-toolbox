@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { defaultConnectionFile } from './skills/claude-consult/scripts/consult.mjs';
 
 const sources = fileURLToPath(new URL('./skills/', import.meta.url));
-const developmentSkills = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'tidy-code'];
+const developmentSkills = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'test-engineering', 'tidy-code'];
 const codexSkills = [...developmentSkills, 'claude-consult', 'claude-web', 'codex-gemini-workflow'];
 const antigravitySkills = [...developmentSkills, 'codex-worker'];
 const codexHome = process.env.CODEX_HOME || path.join(homedir(), '.codex');
@@ -89,12 +89,12 @@ async function installLockedDependencies(root, native, files, probe) {
 
 async function installWorkflowDependencies() {
   const root = path.join(sources, 'codex-gemini-workflow');
+  // The bundled CLI is used only for local MCP registration.
   const native = '@openai/codex-win32-' + process.arch;
   const triple = (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
   const vendor = `${native}/vendor/${triple}`;
   const cli = `${vendor}/bin/codex.exe`;
-  await installLockedDependencies(root, native, ['@openai/codex-sdk/dist/index.js', cli, `${vendor}/codex-package.json`], [
-    "import { Codex } from '@openai/codex-sdk';",
+  await installLockedDependencies(root, native, [cli, `${vendor}/codex-package.json`], [
     "import { StateGraph, StateSchema, UntrackedValue, MemorySaver, interrupt, Command } from '@langchain/langgraph';",
     "import { z } from 'zod';",
     "new StateGraph(new StateSchema({ text: z.string() }));"

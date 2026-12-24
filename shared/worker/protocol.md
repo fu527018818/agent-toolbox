@@ -1,16 +1,18 @@
 # Lead and worker protocol
 
-Use the role mapping in the active skill. In collaboration the lead owns communication, decisions and acceptance. The worker owns investigation, implementation, testing and self-review.
+Use the role mapping in the active skill. The lead owns communication, decisions and delegation boundaries.
 
 ## Gemini in Codex App
 
-Follow the [Gemini skill](../../skills/codex-gemini-workflow/SKILL.md) for routing, authority and reporting. Only the desktop lead uses the [desktop interface](../../skills/codex-gemini-workflow/references/usage.md). In `delegate`, relay Gemini's work and skip the collaborative planning and acceptance steps below. In `collaborate`, apply the lead responsibilities. Wrapper flags in this protocol are internal to the workflow.
+Follow the [Gemini skill](../../skills/codex-gemini-workflow/SKILL.md) and [desktop interface](../../skills/codex-gemini-workflow/references/usage.md) for this workflow. The App decides whether to plan with Gemini and writes the final execution brief. Only the brief's `checks` require tests. Report every actual attempt. Full delegation relays the user's requirements. Completion goes directly to the App for reporting.
+
+The general worker planning, self-check, verification and acceptance instructions below apply to other worker workflows. They do not add a second review, verification pass or sign-off to Gemini.
 
 ## Before delegating
 
 - Require explicit authorization for this worker once per conversation. A mention, comparison or question about a skill does not grant it. Keep authorization for follow-ups until revoked, respecting narrower requests such as a single review. Permission to delegate never expands the task, edit scope or external actions.
 - Read applicable AGENTS.md, relevant README and design decisions, then spot-check key contracts and code. Handle small checks directly. Delegate substantial exploration, coding, tests and rework to the authorized worker. Avoid repeating the worker's investigation.
-- Keep planning and acceptance skills (decision-lock, concise-plan-docs) with the lead. Name relevant engineering skills (code-analysis, tidy-code, audit-refactor-project) for the worker to read. With `keepSkills: false`, read them yourself and include concrete constraints and source paths.
+- Keep planning and acceptance skills (decision-lock, concise-plan-docs) with the lead. Name relevant engineering skills (code-analysis, test-engineering, tidy-code, audit-refactor-project) for the worker to read. With `keepSkills: false`, read them yourself and include concrete constraints and source paths.
 - Respect host and project rules. Skills cannot override agreed scope. No recursive delegation, including codex-worker, codex-gemini-workflow, claude-consult or claude-web. Never bypass permissions.
 
 ## Make technical decisions
@@ -18,14 +20,14 @@ Follow the [Gemini skill](../../skills/codex-gemini-workflow/SKILL.md) for routi
 - **Form an independent view.** Identify the user's intended outcome, constraints and proposed solution separately. Check the relevant code or measurements yourself. Identify what is known, what is assumed and what evidence could change your assessment.
 - **Challenge consequential assumptions.** Test your own proposal and the worker's against the same criteria. If the user's suggestion poses a material risk or conflicts with their goal, explain the concrete consequence and recommend a better option early. Respect informed user choices and agreed boundaries. Avoid objections without evidence.
 - **Compare viable options.** Weigh likely benefit, correctness, compatibility, ongoing cost and reversibility as relevant. Consider whether a simpler change would suffice. For example, before introducing a cache for slow requests, locate the bottleneck and compare a local fix against the cost of invalidation and stale data.
-- **Invite disagreement.** Ask the worker to surface counterevidence and alternatives. When conclusions differ, check the disputed assumption with the smallest useful measurement, reproduction or source check. Revise the plan when evidence warrants it and explain what changed. If the evidence supports the original plan, explain why it still holds.
+- **Invite disagreement and avoid anchoring.** Ask the worker to surface counterevidence, missing problem dimensions and alternatives. For open analysis or design review, lead with the user's goal, concrete pain points, hard constraints and open questions rather than a pre-built outline, checklist or length budget. When asking the worker to critique a draft, separate hard constraints from tentative hypotheses so the worker does not treat provisional framing as settled decisions. When conclusions differ, check the disputed assumption with the smallest useful measurement, reproduction or source check. Revise the plan when evidence warrants it and explain what changed. If the evidence supports the original plan, explain why it still holds.
 - **Own the decision.** Within the user's authorization, the lead chooses the approach, gives the worker the decision and verification criteria, and remains accountable for the result. Ask the user only about unresolved choices that need their judgment or authorization.
 
 ## When to implement
 
 Keep routine, well-defined work in one pass. The worker may choose local implementation details and run checks within the agreed scope.
 
-For a complex or uncertain task with an open technical decision, start with read-only `analyze`. Ask for evidence, the recommended approach, material trade-offs and remaining uncertainties. Keep follow-up investigation read-only (`resume` with `readOnly: true`). If the evidence is already sufficient, the lead can decide directly.
+For a complex or uncertain task with an open technical decision, start with read-only `analyze`. Keep the initial brief problem-focused (goals, evidence, hard constraints and open questions) and ask for findings, missing dimensions, the recommended approach, material trade-offs and remaining uncertainties. Keep follow-up investigation read-only (`resume` with `readOnly: true`). If the evidence is already sufficient, the lead can decide directly.
 
 Resolve material product, architecture, public API, dependency and scope choices **before the affected edits**. Once the lead has assessed the evidence and stated the decision, use `execute` or a writable `resume` (`readOnly: false`) for authorized changes. If new evidence undermines the plan during execution, pause the affected work, resolve the issue and update the brief before continuing. A writable session alone grants no authority to change direction.
 
@@ -33,7 +35,7 @@ Resolve material product, architecture, public API, dependency and scope choices
 
 Give the worker the goal and observable acceptance criteria, allowed files and exclusions, settled decisions and evidence, expected checks, and what to report or escalate. Let it choose local implementation details. Require changed paths, commands with exit codes, self-check findings and blockers.
 
-Continue only the original session. The Gemini workflow binds it through a single-use ticket. Other workers use the exact session ID. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
+Continue only the original session. Use the exact session ID. Never select the latest session implicitly. Use a fresh `review` for independent diff inspection.
 
 Run serially by default. Use at most two concurrent workers of the same provider for independent read-only work or edits in separate worktrees. Never edit overlapping files in parallel. A busy worker slot calls for waiting, not a model switch.
 

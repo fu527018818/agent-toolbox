@@ -90,7 +90,7 @@ export function additionalContext(task) {
 }
 
 export const pathInstructions = 'Use forward slashes. For the main project report paths relative to cwd. ' +
-  'For additionalWorkspaces use absolute paths in plans, file lists and review evidence. ' +
+  'For additionalWorkspaces use absolute paths in plans and file lists. ' +
   'Each project has its own relative allowedPaths, excludedPaths and protectedFiles. Empty allowedPaths means read-only. ' +
   'Inspect Git changes and applicable AGENTS.md separately in each project.';
 
@@ -141,7 +141,7 @@ export function inspectWorkspace(runtime) {
       if (prior.get(file) === current.get(file)) continue;
       const name = projectPath(task, scope, file);
       changedFiles.push(name);
-      if (!scope.baseline || !allowedIn(scope, file)) conflicts.push(name);
+      if (task.action !== 'execute' || !allowedIn(scope, file)) conflicts.push(name);
     }
     if (before.root !== now.root || before.head !== now.head || before.branch !== now.branch) {
       conflicts.push(projectPath(task, scope, 'Git HEAD'));

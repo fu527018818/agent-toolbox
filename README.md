@@ -6,7 +6,7 @@
 
 ```text
 shared/worker/                  两个本地 Worker 共用的协作规范、请求校验、执行与结果处理
-skills/                         九个技能的入口、说明和界面元数据
+skills/                         十个技能的入口、说明和界面元数据
   claude-web/
     scripts/vnc.cjs             本地执行，随技能一起安装
   claude-consult/
@@ -18,24 +18,26 @@ skills/                         九个技能的入口、说明和界面元数据
     references/
     tests/                      参数构建与 JSONL 解析测试
   codex-gemini-workflow/
-    scripts/desktop.mjs         统一启动、事件等待、取消和最终结果
+    scripts/desktop.mjs         原生终端启动、取消和最终结果
+    scripts/terminal.mjs        桌面回合交接和本地命名管道
     scripts/workflow.mjs        内部 JSON 入口、回合绑定和桌面续接
-    scripts/events.mjs          三类事件、统计字段及唤醒规则
+    scripts/events.mjs          工作流和 Gemini 事件、统计及唤醒规则
     scripts/retrieval-report.mjs  按需查询本地协作检索统计
     progress/                   本地 MCP 进度卡片，随 Windows Codex 目标安装
-    scripts/graph.mjs           LangGraph.js 节点调度、返工循环和暂停
-    scripts/nodes.mjs           规划、执行、审查及验收准备
+    scripts/graph.mjs           LangGraph.js 单次派发与续接路由
+    scripts/nodes.mjs           基线、派发、结果与门禁核对
     scripts/workspace.mjs       Git 指纹、实际差异与授权范围检查
     scripts/gemini.mjs          项目技能发现与 Gemini 请求构造
-    scripts/worker-client.mjs   单次调用、协作进程复用和回收
+    scripts/worker-client.mjs   单次派发、进程通信和回收
     worker/run-gemini.mjs       工作流内部的 Antigravity CLI（agy）入口
-    worker/task-stream.mjs      单次协作运行内串行收发 AGY 请求
+    worker/task-stream.mjs      协作请求的流式事件与退出确认
     references/
     tests/                      临时 Git 工程、模拟模型、Worker 和中断测试
   audit-refactor-project/
   code-analysis/
   concise-plan-docs/
   decision-lock/
+  test-engineering/
   tidy-code/
 hooks/                          Antigravity 生命周期钩子脚本
   skill-gate.mjs                PreToolUse 硬门禁：直接编辑或无技能模式校验 AGENTS.md 与点名 SKILL.md，默认 Codex 委托校验 AGENTS.md
@@ -65,6 +67,7 @@ Gemini 工作流与 Codex Worker 运行时依赖仓库的 `shared/worker/`。请
 | Code Analysis | `skills/code-analysis` | Codex、Cursor、Claude、Antigravity |
 | Concise Plan Documents | `skills/concise-plan-docs` | Codex、Cursor、Claude、Antigravity |
 | Decision Lock | `skills/decision-lock` | Codex、Cursor、Claude、Antigravity |
+| Test Engineering | `skills/test-engineering` | Codex、Cursor、Claude、Antigravity |
 | Tidy Code | `skills/tidy-code` | Codex、Cursor、Claude、Antigravity |
 | Claude Analysis, Codex Execution | `skills/claude-consult` | 本地 Codex |
 | Claude Web | `skills/claude-web` | 本地 Codex |
@@ -89,10 +92,10 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 八个技能（不含 `codex-worker`） |
-| Cursor | `~/.cursor/skills/` | 表中的五个开发技能 |
-| 本地 Claude | `~/.claude/skills/` | 五个开发技能；显式运行 `node install.mjs claude` 安装 |
-| Antigravity | `~/.gemini/config/skills.json` | 五个开发技能 + `codex-worker`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
+| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 九个技能（不含 `codex-worker`） |
+| Cursor | `~/.cursor/skills/` | 表中的六个开发技能 |
+| 本地 Claude | `~/.claude/skills/` | 六个开发技能；显式运行 `node install.mjs claude` 安装 |
+| Antigravity | `~/.gemini/config/skills.json` | 六个开发技能 + `codex-worker`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
 
 省略参数时安装 Codex 和 Cursor。原有同名目录移到各工具真实配置目录中的 `skill-backups/<时间>/`，与技能入口位于同一磁盘并处于扫描目录之外；其他技能、`.system` 和插件保持原位。重复执行会保留正确的链接。移动仓库后重新运行安装器，更新链接目标。
 
@@ -104,15 +107,27 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 Windows 上需要 Node.js 22+ 和 npm。首次安装或拉取更新后，在仓库根目录运行 `node install.mjs codex`。安装器按锁文件校验并补齐工作流和[进度卡片](skills/codex-gemini-workflow/references/usage.md#进度卡片)的依赖，用随附的 Codex CLI 在当前用户的 `config.toml` 注册 `gemini_progress`。重复运行保留已有配置，包括已禁用或同名的自定义服务。
 
-协作开发默认在系统临时目录保留 30 天匿名检索统计。需要分析 SDK 规划与 Gemini 首轮检索的重合情况时，从仓库根目录运行 `node skills/codex-gemini-workflow/scripts/retrieval-report.mjs --last 10`。可用 `GEMINI_RETRIEVAL_STATS=0` 关闭采集。详见[检索统计](skills/codex-gemini-workflow/references/usage.md#检索统计)。
+协作开发默认在系统临时目录保留 30 天匿名检索统计。需要查看 Gemini 规划和执行阶段的重复检索时，从仓库根目录运行 `node skills/codex-gemini-workflow/scripts/retrieval-report.mjs --last 10`。可用 `GEMINI_RETRIEVAL_STATS=0` 关闭采集。详见[检索统计](skills/codex-gemini-workflow/references/usage.md#检索统计)。
 
 运行任务时使用已登录的 AGY，无需修改业务工程或配置 LangSmith。曾安装独立 Gemini Worker 或验收 Hook 时请看[升级说明](skills/codex-gemini-workflow/references/usage.md#从旧版升级)。
 
-在 Codex App 中使用 `@gemini`。点评和分析默认只读。明确要求全权委托时，Gemini 在授权内独立完成任务。一般实现和修复走协作流程，由 Codex SDK 规划和审查、Gemini 实现、桌面端验收。
+在 Codex App 中使用 `@gemini`。点评和分析默认只读。明确要求全权委托时，Gemini 在授权内独立完成任务。实现和修复由 Codex App 主导。简单或方案清晰时直接交付 Gemini。关键细节未定时，App 与 Gemini 先只读讨论，App 定稿后交给原会话执行。只有 `checks` 列出的测试才是门禁。实际跑过的测试都要汇报，完成后无需独立签收。随附的 Codex CLI 仅用于注册卡片，任务运行不调用 Codex SDK。
 
 - [选择模式和查看进度](skills/codex-gemini-workflow/SKILL.md)
-- [桌面调用、续接和验收](skills/codex-gemini-workflow/references/usage.md) · [运行统计](skills/codex-gemini-workflow/references/usage.md#运行统计)
-- [流程图、进程复用和验证范围](docs/codex-gemini-workflow-plan.md)
+- [桌面调用、联合规划和续接](skills/codex-gemini-workflow/references/usage.md) · [运行统计](skills/codex-gemini-workflow/references/usage.md#运行统计)
+- [流程图、会话交接和验证范围](docs/codex-gemini-workflow-plan.md)
+
+### Windows Worker 代理
+
+Codex Worker 和 Gemini 工作流共用环境变量 `AGENT_TOOLBOX_PROXY_MODE`。把它设在启动 Antigravity 或 Codex App 的环境中。每次启动模型 CLI 时应用一次，覆盖委托、联合规划、执行和续接。只调整子进程环境，系统设置和父进程保持原样。
+
+| 取值 | 行为 |
+| --- | --- |
+| `auto`（默认） | 已有非空的 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY` 时直接继承，变量名忽略大小写。否则读取当前 Windows 用户的手动代理。 |
+| `system` | 每次启动重新读取手动代理，适合代理端口经常变化的情况。确认已关闭时清除继承的三个代理变量，保留 `NO_PROXY`。读取失败或地址无效时保留原环境。 |
+| `inherit` | 原样继承环境，跳过系统代理查询。 |
+
+支持单一地址、按 HTTP 和 HTTPS 分开设置的地址及 SOCKS 代理。系统例外列表中的主机、IP、端口和 `*.example.com` 等域名后缀合并到 `NO_PROXY`。`<local>` 仅映射到 `localhost`、`127.0.0.1` 和 `::1`。复杂通配符、PAC 脚本和 WPAD 自动发现暂不支持。预览不会查询代理，Worker 会遮盖 CLI 输出中回显的已配置代理地址。
 
 ### Windows 停止联动
 
@@ -149,9 +164,11 @@ node server/deploy.mjs
 
 本地 `claude-consult` 每次只发送任务数据，调用已安装的 `remote_review.mjs`。`run_control.mjs` 在服务器监测心跳并清理本次运行的进程组。安装器保留服务器上其他无关技能、会话和项目缓存。
 
-修改服务器程序或上述五个共享技能后，重新执行部署命令。更新已有安装时，先结束正在运行的咨询；先部署服务器，再更新本地技能。安装器根据当前技能原始字节生成哈希目录，本仓库通过 `.gitattributes` 保持字节稳定。
+修改服务器程序或上述六个共享技能后，重新执行部署命令。更新已有安装时，先结束正在运行的咨询；先部署服务器，再更新本地技能。安装器根据当前技能原始字节生成哈希目录，本仓库通过 `.gitattributes` 保持字节稳定。
 
 ## 验证
+
+评估 Test Engineering 的用例设计、权限边界和结果判断时，参见[七道行为评测题及评分标准](tests/test-engineering.md)。
 
 从仓库根目录运行：
 
@@ -165,11 +182,11 @@ node --test tests/worker_install_test.mjs
 # 用本地 stdio 核对卡片内容、任务隔离和脱敏
 node --test skills/codex-gemini-workflow/progress/test.mjs
 
-# 协作流程与桌面验收，Windows 进程测试需先安装锁定依赖，不调用真实模型
+# 联合规划与直接执行，Windows 进程测试需先安装锁定依赖，不调用真实模型
 node --test skills/codex-gemini-workflow/tests/workflow_test.mjs skills/codex-gemini-workflow/tests/events_test.mjs skills/codex-gemini-workflow/tests/desktop_test.mjs
 
 # 两端 Worker 与技能门禁测试，Windows 上还会验证按回合停止及子进程回收
-node --test tests/worker_shared_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs
+node --test tests/worker_shared_test.mjs tests/windows_proxy_test.mjs tests/skill_gate_test.mjs skills/codex-worker/tests/worker_test.mjs skills/codex-worker/tests/interrupt_test.mjs skills/codex-gemini-workflow/tests/worker_test.mjs skills/codex-gemini-workflow/tests/interrupt_test.mjs
 
 # Windows 共享停止钩子，使用隔离环境，不连接 SSH
 node --test skills/claude-consult/tests/interrupt_test.mjs

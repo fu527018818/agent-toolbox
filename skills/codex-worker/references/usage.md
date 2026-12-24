@@ -1,8 +1,14 @@
 # Codex Worker Usage
 
-`scripts/run-codex.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. It invokes the local `codex` CLI (`CODEX_BIN` overrides the executable name; on Windows, if `codex` is not on `PATH`, it falls back to Codex Desktop's bundled `app/resources/codex.exe`).
+`scripts/run-codex.mjs` accepts one JSON object on `stdin` and writes one JSON summary object to `stdout`. It invokes the local `codex` CLI (`CODEX_BIN` overrides the executable name).
+
+On Windows the Worker resolves an absolute executable path before spawning. An explicit `CODEX_BIN` takes priority. Otherwise it checks absolute PATH entries for `codex.exe`, then the current user's registered Codex Desktop package, then installed versions in WindowsApps, newest first. A `codex.cmd` shim alone does not count. If automatic discovery fails, set `CODEX_BIN` to the full path of the executable. An invalid override fails without silently switching installations.
 
 Run `node scripts/run-codex.mjs --protocol` from this skill for common access, progress and outcome rules. The wrapper resolves shared files from the repository through directory links.
+
+## Windows proxy
+
+`AGENT_TOOLBOX_PROXY_MODE` defaults to `auto`, which preserves explicit proxy variables and otherwise checks the current user's manual Windows proxy. Use `system` to follow changing ports or `inherit` to skip discovery. See [proxy modes and bypass rules](../../../README.md#windows-worker-代理).
 
 ## Stop and cancellation
 
@@ -22,7 +28,7 @@ On Windows, run `node install.mjs antigravity` from the repository root. This ad
 | `mode` | `"analyze" \| "execute" \| "review" \| "resume"` | `"analyze"` | Execution mode and sandbox policy. |
 | `cwd` | string | `process.cwd()` | Repository or target working directory. |
 | `prompt` | string | required (optional in `review`) | Concrete task instructions sent to Codex via stdin. |
-| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `medium` (`analyze`), `high` (`review`), `max` (`execute`/`resume`) | Overrides `model_reasoning_effort` for this call. |
+| `effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "ultra" \| "persistent" \| "max"` | `"high"` (all modes) | Overrides `model_reasoning_effort` for this call. See [effort and follow-ups](#effort-and-follow-ups). |
 | `model` | string | config default | Optional explicit model override (`-m`). |
 | `persist` | boolean | `false` (`true` for `resume`) | When `false`, passes `--ephemeral` so one-off runs do not clutter Codex Desktop session history. Set `true` for complex tasks that may need multi-turn negotiation via `resume`. |
 | `sessionId` | string | required in `resume` | Exact `sessionId` returned from an earlier `persist: true` call. Implicit session selection is rejected. |
@@ -38,6 +44,12 @@ On Windows, run `node install.mjs antigravity` from the repository root. This ad
 | `readOnly` | boolean | inherited or `true` | Only applies to `resume`. Set `false` for authorized edits when needed. |
 | `progress` | boolean | `false` | Emit activity summaries to stderr every minute. |
 | `dryRun` | boolean | `false` | Return the resolved command and arguments without spawning Codex. |
+
+## Effort and follow-ups
+
+All modes (`analyze`, `review`, `execute`, and `resume`) default to `"high"` when `effort` is omitted, passing `-c model_reasoning_effort="high"` and returning `effort: "high"` in the summary. Simple lookups may explicitly pass `"low"` or `"medium"`, and harder changes may pass `"xhigh"`; do not automatically select `"max"`. Explicit user choices take precedence.
+
+For same-phase follow-ups, Gemini repeats the previous `effort` from the summary (or omits it to keep the `"high"` default). The wrapper remembers access separately and does not cache effort. On an authorized transition from analysis to editing, set `readOnly: false` and choose the coding effort independently.
 
 ## Isolation defaults
 
@@ -58,7 +70,7 @@ By default, every invocation inherits auth, model provider, trusted projects, an
 {
   "mode": "analyze",
   "cwd": "D:/code/my-app",
-  "effort": "medium",
+  "effort": "high",
   "prompt": "Read src/sync/ and list every place where network retries happen, with file paths, line numbers, and stop conditions."
 }
 '@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
@@ -66,13 +78,15 @@ By default, every invocation inherits auth, model provider, trusted projects, an
 
 ### 2. Bounded edit and test run (`execute`)
 
+This request uses the `"high"` default. For a harder change, add `"effort": "xhigh"` as appropriate.
+
 ```powershell
 @'
 {
   "mode": "execute",
   "cwd": "D:/code/my-app",
   "progress": true,
-  "prompt": "In src/parser.ts only, replace the manual query-string loop with URLSearchParams while preserving duplicate keys. Do not edit other source files. Run `npm test` and report the exact command and exit code."
+  "prompt": "In src/parser.ts only, replace the manual query-string loop with URLSearchParams. Preserve duplicate keys and their order. Review your diff, run `npm test` and report findings, the command and exit code, or why verification was skipped."
 }
 '@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
@@ -92,16 +106,17 @@ By default, every invocation inherits auth, model provider, trusted projects, an
 
 ### 4. Multi-turn follow-up (`persist` + `resume`)
 
-First call with `"persist": true` and capture `sessionId` from the JSON response. Then send the follow-up:
+For a parser change requiring multiple turns, start with `"persist": true` and capture the returned `sessionId`. This example assumes the original coding request used `"effort": "high"` and authorized edits to both the parser and its tests. Gemini found a missing case during acceptance and sends it back to the same session.
 
 ```powershell
 @'
 {
   "mode": "resume",
   "cwd": "D:/code/my-app",
-  "sessionId": "<exact-session-id-from-step-1>",
+  "sessionId": "<exact-session-id-from-the-persisted-request>",
   "readOnly": false,
-  "prompt": "Now update tests/parser.test.ts to cover empty values and rerun `npm test`."
+  "effort": "high",
+  "prompt": "The tests miss a=&a=2. Add a case in tests/parser.test.ts that expects both values in order, including the empty first value. Review the change and rerun `npm test`."
 }
 '@ | node "D:/code/agent-toolbox/skills/codex-worker/scripts/run-codex.mjs"
 ```
@@ -114,7 +129,7 @@ First call with `"persist": true` and capture `sessionId` from the JSON response
   "outcome": "completed",
   "readOnly": true,
   "mode": "analyze",
-  "effort": "medium",
+  "effort": "high",
   "exitCode": 0,
   "sessionId": "01a2...",
   "persisted": false,

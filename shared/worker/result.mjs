@@ -1,5 +1,5 @@
 // Decode each line once, keeping the final response instead of the full tool transcript.
-export function createTranscript(consume) {
+export function createTranscript(consume, maskFallback = text => text) {
   const result = {
     sessionId: null, lastMessage: '', usage: null, errors: [], completed: false, failed: false
   };
@@ -15,7 +15,7 @@ export function createTranscript(consume) {
       let event;
       try { event = JSON.parse(text); }
       catch {
-        fallback = (fallback + text + '\n').slice(0, 4000);
+        fallback = (fallback + maskFallback(text) + '\n').slice(0, 4000);
         return text;
       }
       if (!event || typeof event !== 'object') return;
@@ -44,7 +44,7 @@ export function parseTranscript(consume, stdout) {
 
 // "ok" describes the CLI exchange. Only the lead can accept the underlying work.
 export function summarize(invocation, parsed, { exitCode, durationMs, stderr, error, hits, aborted, live = false }) {
-  const { mode, model, effort, serviceTier, proxy, readOnly, persist } = invocation;
+  const { mode, effort, readOnly, persist } = invocation;
   const { status, sessionId, lastMessage, usage, structuredOutput, numTurns, deniedActions } = parsed;
   const errors = [...parsed.errors];
   if (error) errors.push(error.message);
@@ -59,12 +59,7 @@ export function summarize(invocation, parsed, { exitCode, durationMs, stderr, er
   if (outcome === 'incomplete') errors.push('Missing completion event or usable worker output.');
   return {
     ok: outcome === 'completed' || outcome === 'needs_review',
-    outcome, mode,
-    ...(model !== undefined ? { model } : {}),
-    effort,
-    ...(serviceTier !== undefined ? { serviceTier } : {}),
-    ...(proxy ? { proxy } : {}),
-    readOnly, ...(!live && { exitCode: exitCode ?? 1 }),
+    outcome, mode, effort, readOnly, ...(!live && { exitCode: exitCode ?? 1 }),
     ...(status ? { status } : {}),
     ...(aborted ? { abortedReason: 'model_at_capacity' } : {}),
     ...(hits ? { capacityErrorCount: hits } : {}),

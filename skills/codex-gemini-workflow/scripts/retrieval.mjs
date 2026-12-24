@@ -96,9 +96,8 @@ export function createRetrieval({ task, threadId, workflowId, directory, expecte
         const stages = [];
         for (const metric of result.metrics.stages) {
           const { stage, round, elapsedMs, toolCalls } = metric;
-          if (!['plan', 'execute', 'review'].includes(stage)) continue;
-          const provider = stage === 'execute' ? 'gemini' : 'sdk';
-          const usage = result.usage[provider].find(entry => entry.round === round && (provider === 'gemini' || entry.stage === stage));
+          if (!['plan', 'execute'].includes(stage)) continue;
+          const usage = result.usage.gemini.find(entry => entry.round === round && entry.stage === stage);
           const groups = new Map();
           for (const item of phases.get(stage + '/' + round)?.values() ?? []) {
             const { kind, workspace, target, version } = item;
@@ -115,8 +114,8 @@ export function createRetrieval({ task, threadId, workflowId, directory, expecte
           }
           stages.push({ stage, round, elapsedMs, toolCalls, usage: tokens(usage?.usage), groups: [...groups.values()] });
         }
-        store(directory, roots, { schema: 1, workflowId, started, status: result.status, durationMs: result.durationMs, stages });
-      } catch { /* Statistics must never affect delivery, cancellation or acceptance. */ }
+        store(directory, roots, { schema: 2, workflowId, started, status: result.status, durationMs: result.durationMs, stages });
+      } catch { /* Statistics must never affect delivery, cancellation or reporting. */ }
     }
     return { key, observe, boundary, save };
   } catch { return; }

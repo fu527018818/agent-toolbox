@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { workerProxyEnv, proxyRedactor } from './windows-proxy.mjs';
 import { acquireSlot, rememberSession } from './state.mjs';
 import { createTranscript, summarize } from './result.mjs';
-import { withWindowsSystemProxy } from './windows-proxy.mjs';
 
 export function killProcessTree(child) {
   if (!child || child.pid == null || child.exitCode != null || child.signalCode != null) return;
@@ -18,23 +18,11 @@ export function killProcessTree(child) {
   }
 }
 
-export async function runWorker(adapter, options = {}, env = process.env, { spawnFn = spawn, systemProxy, bindTurn } = {}) {
-  const { env: proxyEnv, proxy: resolvedProxy } = withWindowsSystemProxy(env, {
-    enabled: options.useSystemProxy !== false,
-    platform: options.platform || process.platform,
-    systemProxy
-  });
-  const built = adapter.build(options, proxyEnv, { proxyResolved: true });
-  const proxy = built.proxy ?? resolvedProxy;
-  const invocation = { ...built, proxy, env: built.env ?? proxyEnv };
-  const { command, args, cwd, mode, model, effort, serviceTier, readOnly, persist, settings, stdinPrompt } = invocation;
+export async function runWorker(adapter, options = {}, env = process.env, { spawnFn = spawn, bindTurn } = {}) {
+  const invocation = adapter.build(options, env);
+  const { command, args, cwd, mode, effort, readOnly, persist, settings, stdinPrompt } = invocation;
   if (options.dryRun) {
-    return { ok: true, dryRun: true, mode,
-      ...(model !== undefined ? { model } : {}),
-      effort,
-      ...(serviceTier !== undefined ? { serviceTier } : {}),
-      ...(proxy ? { proxy } : {}),
-      readOnly, cwd, command, args,
+    return { ok: true, dryRun: true, mode, effort, readOnly, cwd, command, args,
       ...(persist !== undefined ? { persisted: persist } : {}),
       ...(settings ? { settings } : {}), stdinPrompt };
   }
@@ -46,7 +34,7 @@ export async function runWorker(adapter, options = {}, env = process.env, { spaw
     // An explicit downgrade must survive a failed or interrupted continuation.
     if (invocation.sessionId && readOnly) rememberSession(adapter.provider, invocation, invocation.sessionId);
     turn?.check();
-    const result = await execute(adapter, invocation, proxyEnv, spawnFn, options.progress);
+    const result = await execute(adapter, invocation, workerProxyEnv(env), spawnFn, options.progress);
     turn?.check();
     if (result.ok) rememberSession(adapter.provider, invocation, result.sessionId);
     return result;
@@ -58,11 +46,12 @@ export async function runWorker(adapter, options = {}, env = process.env, { spaw
 
 function execute(adapter, invocation, env, spawnFn, progress) {
   const started = Date.now();
+  const redact = proxyRedactor(env);
   const child = spawnFn(invocation.command, invocation.args, {
-    cwd: invocation.cwd, env: invocation.env ?? env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
+    cwd: invocation.cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
   });
   return new Promise(resolve => {
-    const transcript = createTranscript(adapter.consume);
+    const transcript = createTranscript(adapter.consume, redact);
     let stderr = '';
     let aborted = false;
     let error;
@@ -80,6 +69,9 @@ function execute(adapter, invocation, env, spawnFn, progress) {
     const hits = [0, 0];
     const tails = ['', ''];
     function checkLine(line, channel, closing = false) {
+      // A provider with a finalizer matches structured evidence before masking.
+      if (channel === 1 || !adapter.finalize) line = redact(line);
+      if (channel === 1 && stderr.length < 4000) stderr = (stderr + line + '\n').slice(0, 4000);
       const message = channel === 0 ? transcript.push(line) : line;
       if (aborted || !adapter.isModelAtCapacityText(message)) return;
       if (++hits[channel] >= invocation.capacityThreshold) {
@@ -91,7 +83,6 @@ function execute(adapter, invocation, env, spawnFn, progress) {
       stream.setEncoding('utf8');
       stream.on('data', chunk => {
         lastActivity = Date.now();
-        if (channel === 1) stderr = (stderr + chunk).slice(0, 4000);
         const lines = (tails[channel] + chunk).split(/\r?\n/);
         tails[channel] = lines.pop();
         for (const line of lines) checkLine(line, channel);
@@ -108,10 +99,11 @@ function execute(adapter, invocation, env, spawnFn, progress) {
         parsed.events = transcript.events;
         parsed.idleMs = Date.now() - lastActivity;
       }
-      resolve(summarize(invocation, parsed, {
-        exitCode, durationMs: Date.now() - started, stderr, error,
+      const result = summarize(invocation, parsed, {
+        exitCode, durationMs: Date.now() - started, stderr, error: error && { message: redact(error.message) },
         hits: Math.max(...hits), aborted
-      }));
+      });
+      resolve(adapter.finalize ? adapter.finalize(result, invocation, redact) : result);
     });
     child.stdin.end(invocation.stdinPayload ?? invocation.stdinPrompt ?? '', 'utf8');
   });

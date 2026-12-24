@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { execFileSync } from 'node:child_process';
+import cp, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { test, after } from 'node:test';
-import { alive, started, until, windows, workerFixture } from './windows-worker-fixture.mjs';
+import { alive, removeFixture, started, until, windows, workerFixture } from './windows-worker-fixture.mjs';
 
 // Isolate concurrency and session state from live workers before loading the runtime.
 const temp = os.tmpdir();
@@ -26,8 +27,7 @@ const { runCodex } = await import('../skills/codex-worker/scripts/run-codex.mjs'
 const { runGemini } = await import('../skills/codex-gemini-workflow/worker/run-gemini.mjs');
 const { acquireSlot } = await import('../shared/worker/state.mjs');
 const { buildWorkerPreamble } = await import('../shared/worker/prompt.mjs');
-const { parseWindowsProxyServer, withWindowsSystemProxy } = await import('../shared/worker/windows-proxy.mjs');
-const env = { ...process.env, CODEX_HOME: fixture };
+const env = { ...process.env, CODEX_HOME: fixture, CODEX_BIN: process.execPath, AGENT_TOOLBOX_PROXY_MODE: 'inherit' };
 const common = { cwd: fixture, prompt: 'Check behavior.' };
 
 function mock(events, code = 0, onStart) {
@@ -62,6 +62,37 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
   const dry = options => run({ ...common, ...options, dryRun: true }, env,
     { spawnFn() { assert.fail('Unexpected spawn'); } });
 
+  test(name + ' applies system settings only at spawn and masks proxy diagnostics', windows, async t => {
+    const parent = { ...env, AGENT_TOOLBOX_PROXY_MODE: 'system', HTTPS_PROXY: 'http://old.invalid:88' };
+    const endpoint = 'http://user:private@proxy.invalid:3128';
+    const original = cp.spawnSync;
+    let queries = 0;
+    const stub = t.mock.method(cp, 'spawnSync', (bin, args, options) => {
+      if (path.basename(bin) !== 'reg.exe') return original(bin, args, options);
+      queries++;
+      return { status: 0, stdout: 'ProxyEnable    REG_DWORD    0x1\r\nProxyServer    REG_SZ    ' + endpoint };
+    });
+    syncBuiltinESMExports();
+    t.after(() => { stub.mock.restore(); syncBuiltinESMExports(); });
+    const preview = await run({ ...common, dryRun: true }, parent);
+    assert.equal(queries, 0);
+    const echo = codex ? { type: 'error', message: endpoint } : { event: 'error', message: endpoint };
+    const fake = mock([init, echo, message, done], 0, child => {
+      child.stderr.write('proxy failed ' + endpoint.slice(0, 15));
+      child.stderr.end(endpoint.slice(15));
+    });
+    const result = await run(common, parent, { spawnFn(bin, args, options) {
+      assert.equal(options.env.HTTPS_PROXY, endpoint);
+      assert.equal(options.env.HTTP_PROXY, endpoint);
+      return fake.spawnFn();
+    } });
+    assert.equal(queries, 1);
+    assert.equal(parent.HTTPS_PROXY, 'http://old.invalid:88');
+    assert.equal(result.stderr, 'proxy failed [proxy]');
+    assert.ok(result.errors.some(value => value.includes('[proxy]')));
+    assert.doesNotMatch(JSON.stringify([preview, result]), /private@|proxy\.invalid|old\.invalid/);
+  });
+
   test(name + ' carries the shared brief through investigation, challenge and authorized edits', async () => {
     const stages = [
       { mode: 'analyze', persist: true, prompt: 'Locate the bottleneck and compare options.' },
@@ -74,16 +105,24 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
       assert.equal(preview.readOnly, !writable);
       const [preamble, task] = preview.stdinPrompt.split('\n\n---\n\n');
       assert.equal(task, stage.prompt);
+      const expected = buildWorkerPreamble(true, false, !codex);
       if (!codex && !writable) {
-        assert.ok(preamble.startsWith(buildWorkerPreamble() + '\n'));
+        assert.ok(preamble.startsWith(expected + '\n'));
         assert.match(preamble, /Run each Git command directly.*`cmd \/c`/);
       } else {
-        assert.equal(preamble, buildWorkerPreamble());
+        assert.equal(preamble, expected);
       }
       if (codex) {
+        assert.match(preamble, /Do not widen edit or execution scope/);
+        assert.match(preamble, /In read-only analysis or review, flagging missing root-cause categories/);
+        assert.match(preamble, /run the relevant verification commands/);
         const policy = writable ? 'workspace-write' : 'read-only';
         assert.ok(preview.args.includes(policy) || preview.args.includes(`sandbox_mode="${policy}"`));
       } else {
+        assert.match(preamble, /Do not widen edit or execution scope/);
+        assert.match(preamble, /In read-only analysis or review, flagging missing root-cause categories/);
+        assert.match(preamble, /Run tests only when explicitly listed/);
+        assert.doesNotMatch(preamble, /run the relevant verification commands/);
         assert.equal(preview.args.includes('accept-edits'), writable);
         assert.equal(preview.settings.permissions.deny.includes('write_file(*)'), !writable);
       }
@@ -185,60 +224,7 @@ for (const [name, run] of [['codex', runCodex], ['gemini', runGemini]]) {
     a.release();
     b.release();
   });
-
-  test(name + ' propagates Windows system proxy to child env and respects useSystemProxy: false', async () => {
-    const staleEnv = {
-      ...env,
-      http_proxy: 'http://127.0.0.1:44015',
-      https_proxy: 'http://127.0.0.1:44015',
-      all_proxy: 'socks5h://127.0.0.1:44015'
-    };
-    const injectedProxy = { http: 'http://127.0.0.1:7897', https: 'http://127.0.0.1:7897' };
-    const seenEnvs = [];
-    const captureSpawn = {
-      systemProxy: injectedProxy,
-      spawnFn(_cmd, _args, spawnOpts) {
-        seenEnvs.push(spawnOpts.env);
-        return success.spawnFn();
-      }
-    };
-
-    const withProxy = await run({ ...common, platform: 'win32' }, staleEnv, captureSpawn);
-    assert.equal(withProxy.ok, true);
-    assert.equal(withProxy.proxy, 'http://127.0.0.1:7897');
-    assert.equal(seenEnvs[0].HTTPS_PROXY, 'http://127.0.0.1:7897');
-    assert.equal(seenEnvs[0].all_proxy, undefined);
-
-    const withoutProxy = await run({ ...common, platform: 'win32', useSystemProxy: false }, staleEnv, captureSpawn);
-    assert.equal(withoutProxy.ok, true);
-    assert.equal(withoutProxy.proxy, undefined);
-    assert.equal(seenEnvs[1].https_proxy, 'http://127.0.0.1:44015');
-    assert.equal(seenEnvs[1].all_proxy, 'socks5h://127.0.0.1:44015');
-  });
 }
-
-test('parseWindowsProxyServer and withWindowsSystemProxy handle single, per-protocol and SOCKS proxies', () => {
-  assert.deepEqual(parseWindowsProxyServer('127.0.0.1:7897'), {
-    http: 'http://127.0.0.1:7897',
-    https: 'http://127.0.0.1:7897'
-  });
-  assert.deepEqual(parseWindowsProxyServer('http=127.0.0.1:7890;https=127.0.0.1:7891'), {
-    http: 'http://127.0.0.1:7890',
-    https: 'http://127.0.0.1:7891'
-  });
-  assert.deepEqual(parseWindowsProxyServer('socks=127.0.0.1:1080'), {
-    http: 'socks5h://127.0.0.1:1080',
-    https: 'socks5h://127.0.0.1:1080'
-  });
-  const base = { all_proxy: 'socks5h://127.0.0.1:44015', no_proxy: 'localhost' };
-  const disabled = withWindowsSystemProxy(base, {
-    enabled: false,
-    platform: 'win32',
-    systemProxy: { http: 'http://127.0.0.1:7897', https: 'http://127.0.0.1:7897' }
-  });
-  assert.equal(disabled.env, base);
-  assert.equal(disabled.proxy, null);
-});
 
 test('an ephemeral Codex run never records writable access', async () => {
   const sessionId = 'temporary';
@@ -310,4 +296,20 @@ test('Windows jobs outlive timer cleanup and reap descendants on normal and exce
     if (fail === 'yes') assert.match(worker.errors, /fixture exception/);
     await until(() => ids.every(pid => !alive(pid)));
   }
+});
+
+test('Windows fixture cleanup waits for a process holding its working directory', windows, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'busy-fixture-'));
+  const child = cp.spawn(process.execPath, ['-e', 'process.stdin.resume()'], { cwd: dir, windowsHide: true });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    child.stdin.end();
+    await closed;
+    await removeFixture(dir);
+  });
+  await once(child, 'spawn');
+  assert.throws(() => fs.rmdirSync(dir), { code: 'EBUSY' });
+  const release = setTimeout(() => child.stdin.end(), 150);
+  try { await removeFixture(dir); } finally { clearTimeout(release); }
+  assert.equal(fs.existsSync(dir), false);
 });

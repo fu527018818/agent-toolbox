@@ -2,8 +2,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { isMainEntry } from '../../../shared/worker/cli.mjs';
 import { expectsCleanExit, terminalStatuses, terminalType } from './events.mjs';
 import { createProgress } from './progress.mjs';
+import { serveTerminal } from './terminal.mjs';
+export { connect } from './terminal.mjs';
 export { snapshot, workspace } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('./workflow.mjs', import.meta.url));
@@ -30,21 +33,18 @@ export function launch(requestMeta, task, { card = true, retrieval = true } = {}
 // Keep the full result and its single-use credentials local. A terminal summary
 // carries the deliverable, verification evidence or decisions, never telemetry.
 export function summary(result) {
-  const { status, stage, reason, message, questions, changedFiles, checks, evidence, selfReview, unresolved } = result;
-  if (status === 'accepted') return { status };
+  const { status, stage, reason, message, questions, changedFiles, checks, unresolved } = result;
   const output = { status };
   if (!expectsCleanExit(status)) Object.assign(output, { stage, reason });
   if (message) output.message = message;
   if (questions?.length) output.questions = questions;
   if (changedFiles?.length) output.changedFiles = changedFiles;
   if (checks?.length) output.checks = checks;
-  if (status === 'ready_for_acceptance') {
-    output.evidence = evidence;
-    output.selfReview = selfReview;
-  }
+  if (result.observedChecks && (status !== 'completed' || result.testReportGap)) output.observedChecks = result.observedChecks;
+  if (result.testReportGap) output.testReportGap = result.testReportGap;
   if (unresolved?.length && !(reason === 'decision_required' && questions?.length)) {
     // Provider errors can contain a raw tool payload or many repeated attempts.
-    // Keep structured workflow decisions, conflicts and review findings intact.
+    // Keep structured workflow decisions, conflicts and missing checks intact.
     if (result.worker && ['needs_review', 'failed', 'model_at_capacity'].includes(status)) {
       const messages = unresolved.map(item => typeof item === 'string' ? item : item?.message);
       output.issues = [...new Set(messages.filter(text => typeof text === 'string').map(text => text.slice(0, 240)))].slice(0, 3);
@@ -67,29 +67,19 @@ export function observe(child, card) {
 
   function deliver(event) {
     if (pending) {
-      const waiter = pending;
+      const resolveEvent = pending;
       pending = undefined;
-      clearTimeout(waiter.timer);
-      waiter.resolve(event);
+      resolveEvent(event);
     } else {
       queue.push(event);
     }
   }
 
-  function waitForEvent({ timeoutMs } = {}) {
+  function waitForEvent() {
     if (queue.length) return Promise.resolve(queue.shift());
     if (closed) return Promise.resolve(null);
     if (pending) throw new Error('Only one event wait can be active.');
-    if (timeoutMs != null && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)) {
-      throw new Error('Invalid timeoutMs.');
-    }
-    return new Promise(resolve => {
-      const timer = timeoutMs == null ? undefined : setTimeout(() => {
-        pending = undefined;
-        resolve({ type: 'wait_timeout' });
-      }, timeoutMs);
-      pending = { resolve, timer };
-    });
+    return new Promise(resolveEvent => { pending = resolveEvent; });
   }
 
   const lines = createInterface({ input: child.stderr });
@@ -98,7 +88,7 @@ export function observe(child, card) {
     let event;
     try { event = JSON.parse(line); } catch { return; }
     if (!event?.workflowId || !Number.isSafeInteger(event.sequence) || event.sequence <= (last?.sequence ?? 0) ||
-        !['workflow', 'codex-sdk', 'gemini'].includes(event.source) ||
+        !['workflow', 'gemini'].includes(event.source) ||
         (last && event.workflowId !== last.workflowId)) return;
     last = event;
     if (event.source === 'workflow' && event.data?.status) return; // terminal, released on close
@@ -153,7 +143,8 @@ export function observe(child, card) {
       if (cancelling && result.status !== 'cancelled') {
         result = { status: 'cancelled', reason: 'user_interrupt', abortedReason: 'user_interrupt',
           workflowId: result.workflowId, stage: result.stage, roundsUsed: result.roundsUsed, changedFiles: result.changedFiles,
-          durationMs: result.durationMs, metrics: result.metrics, usage: result.usage };
+          durationMs: result.durationMs, metrics: result.metrics, usage: result.usage,
+          checks: result.checks, observedChecks: result.observedChecks, testReportGap: result.testReportGap };
       }
       resolve({ code, result });
     }
@@ -188,4 +179,9 @@ export function observe(child, card) {
       else child.kill();
     }
   };
+}
+
+if (globalThis.process?.argv && isMainEntry(import.meta.url)) {
+  if (process.argv.length !== 3 || process.argv[2] !== '--terminal') throw new Error('Use desktop.mjs --terminal.');
+  await serveTerminal(launch, summary);
 }

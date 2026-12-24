@@ -37,17 +37,17 @@ export function describeTool(data) {
 
 const reasons = {
   decision_required: '等待用户决定', scope_conflict: '修改范围冲突', baseline_changed: '工作区基线已变化',
-  workspace_changed: '工作区已变化', workspace_busy: '工作区有其他写入任务', round_limit: '已达返工轮次上限',
-  incomplete_evidence: '验收证据不足', missing_or_changed_session: '会话缺失或已变化',
-  delegate_failed: '委托任务未通过', incomplete: '未收到完整结果'
+  workspace_changed: '工作区已变化', workspace_busy: '工作区有其他写入任务', checks_not_passed: '指定测试缺失或未通过',
+  plan_not_ready: '规划仍有待决问题', missing_or_changed_session: '会话缺失或已变化',
+  gemini_failed: 'Gemini 报告任务失败', incomplete: '未收到完整结果'
 };
 
 export function outcomeMessage(result, phase) {
   const { reason, status, stage } = result;
-  if (status === 'ready_for_acceptance') return '等待 Codex 独立验收，无需你操作。';
+  if (status === 'planned') return 'Gemini 已返回方案，等待 Codex App 定稿。';
   if (status === 'model_at_capacity') return '模型暂不可用，任务已停止。请稍后再试。';
   if (status === 'cancelled') return '任务已取消，已写入的修改会保留。';
-  if (status === 'completed' || status === 'accepted') return '';
+  if (status === 'completed') return '';
   if (reason === 'decision_required') return '需要你决定。请在对话中确认待解决的问题。';
   const detail = stage === 'shutdown' ? 'Gemini 退出异常' :
     result.worker?.deniedActions?.length ? '操作权限被拒绝' :
