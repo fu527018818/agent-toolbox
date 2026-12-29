@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { defaultConnectionFile } from './skills/claude-consult/scripts/consult.mjs';
 
 const sources = fileURLToPath(new URL('./skills/', import.meta.url));
-const developmentSkills = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'test-engineering', 'tidy-code', 'ui-style-audit'];
+const developmentSkills = ['audit-refactor-project', 'code-analysis', 'concise-plan-docs', 'decision-lock', 'java-backend', 'test-engineering', 'tidy-code', 'ui-style-audit', 'web-frontend'];
 const codexSkills = [...developmentSkills, 'claude-consult', 'claude-web', 'codex-gemini-workflow'];
 const antigravitySkills = [...developmentSkills, 'codex-worker'];
 const codexHome = process.env.CODEX_HOME || path.join(homedir(), '.codex');

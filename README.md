@@ -6,7 +6,7 @@
 
 ```text
 shared/worker/                  两个本地 Worker 共用的协作规范、请求校验、执行与结果处理
-skills/                         十一个技能的入口、说明和界面元数据
+skills/                         十三个技能的入口、说明和界面元数据
   claude-web/
     scripts/vnc.cjs             本地执行，随技能一起安装
   claude-consult/
@@ -37,9 +37,11 @@ skills/                         十一个技能的入口、说明和界面元数
   code-analysis/
   concise-plan-docs/
   decision-lock/
+  java-backend/
   test-engineering/
   tidy-code/
   ui-style-audit/
+  web-frontend/
 hooks/                          Antigravity 生命周期钩子脚本
   skill-gate.mjs                PreToolUse 硬门禁：直接编辑或无技能模式校验 AGENTS.md 与点名 SKILL.md，默认 Codex 委托校验 AGENTS.md
 server/                         服务器独立安装的程序及其部署工具
@@ -68,9 +70,11 @@ Gemini 工作流与 Codex Worker 运行时依赖仓库的 `shared/worker/`。请
 | Code Analysis | `skills/code-analysis` | Codex、Cursor、Claude、Antigravity |
 | Concise Plan Documents | `skills/concise-plan-docs` | Codex、Cursor、Claude、Antigravity |
 | Decision Lock | `skills/decision-lock` | Codex、Cursor、Claude、Antigravity |
+| Java Backend | `skills/java-backend` | Codex、Cursor、Claude、Antigravity |
 | Test Engineering | `skills/test-engineering` | Codex、Cursor、Claude、Antigravity |
 | Tidy Code | `skills/tidy-code` | Codex、Cursor、Claude、Antigravity |
 | UI Style Audit | `skills/ui-style-audit` | Codex、Cursor、Claude、Antigravity |
+| Web Frontend | `skills/web-frontend` | Codex、Cursor、Claude、Antigravity |
 | Claude Analysis, Codex Execution | `skills/claude-consult` | 本地 Codex |
 | Claude Web | `skills/claude-web` | 本地 Codex |
 | [Gemini](skills/codex-gemini-workflow/SKILL.md) | `skills/codex-gemini-workflow` | 本地 Windows Codex App |
@@ -94,10 +98,10 @@ Windows 上安装或升级 Worker 时，从本仓库根目录运行 `node instal
 
 | 工具 | 安装入口 | 技能选择 |
 | --- | --- | --- |
-| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 十个技能（不含 `codex-worker`） |
-| Cursor | `~/.cursor/skills/` | 表中的七个开发技能 |
-| 本地 Claude | `~/.claude/skills/` | 七个开发技能；显式运行 `node install.mjs claude` 安装 |
-| Antigravity | `~/.gemini/config/skills.json` | 七个开发技能 + `codex-worker`；直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
+| Codex | `$CODEX_HOME/skills/`，未设置时为 `~/.codex/skills/` | 十二个技能（不含 `codex-worker`） |
+| Cursor | `~/.cursor/skills/` | 表中的九个开发技能 |
+| 本地 Claude | `~/.claude/skills/` | 九个开发技能。显式运行 `node install.mjs claude` 安装 |
+| Antigravity | `~/.gemini/config/skills.json` | 九个开发技能 + `codex-worker`。直接引用仓库目录（避免 Windows Junction 被忽略），显式运行 `node install.mjs antigravity` 配置 |
 
 省略参数时安装 Codex 和 Cursor。原有同名目录移到各工具真实配置目录中的 `skill-backups/<时间>/`，与技能入口位于同一磁盘并处于扫描目录之外；其他技能、`.system` 和插件保持原位。重复执行会保留正确的链接。移动仓库后重新运行安装器，更新链接目标。
 
@@ -170,9 +174,13 @@ node server/deploy.mjs
 
 ## 验证
 
+评估 Java Backend 的技能选择、版本兼容性、事务和数据访问行为时，参见[十四道评测题及评分标准](tests/java-backend.md)。
+
 评估 Test Engineering 的用例设计、权限边界和结果判断时，参见[七道行为评测题及评分标准](tests/test-engineering.md)。
 
 评估 UI Style Audit 的技能选择、渲染问题定位和跨环境验证时，参见[十四道评测题及评分标准](tests/ui-style-audit.md)。
+
+评估 Web Frontend 的技能选择、PRD 风险识别、刷新生命周期与失败保旧态契约时，参见[十二道评测题及评分标准](tests/web-frontend.md)。
 
 从仓库根目录运行：
 

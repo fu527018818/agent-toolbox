@@ -3,7 +3,9 @@
   "code-analysis",
   "concise-plan-docs",
   "decision-lock",
+  "java-backend",
   "test-engineering",
   "tidy-code",
-  "ui-style-audit"
+  "ui-style-audit",
+  "web-frontend"
 ]

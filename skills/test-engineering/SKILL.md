@@ -35,7 +35,7 @@ One line can cover a single regression. For larger tasks, map each risk to its c
 
 - Choose representative inputs from each group with distinct behavior. Check both sides of meaningful limits and the limit itself.
 - When conditions interact, cover combinations that change the result or expose a rule taking precedence. Avoid repeating the same check at the same boundary. Keep checks at different boundaries when they catch different failures.
-- Follow supported state transitions, including repeated actions, rejection and recovery where relevant. Identify what must remain unchanged on failure.
+- Follow supported state transitions, including repeated actions, rejection and recovery where relevant. Identify what must remain unchanged on failure. For refreshable or re-fetched views, include a failure-preserves-state check (populated state encountering transport, timeout or business failure leaves existing content intact while a legitimate empty response clears it); never encode a defect such as failure-clears-UI as the expected passing assertion.
 - Include applicable non-functional risks such as latency, resource use and concurrency. State the workload, conditions and acceptance criterion where known.
 
 Follow the project's naming and ID conventions. Preserve stable IDs and avoid introducing numbering where none exists.

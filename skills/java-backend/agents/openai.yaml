@@ -1,0 +1,4 @@
+interface:
+  display_name: "Java Backend"
+  short_description: "Implement and review Java APIs, transactions and persistence"
+  default_prompt: "Use $java-backend to trace the requested backend behavior, follow the module's conventions and verify the affected contracts within scope."

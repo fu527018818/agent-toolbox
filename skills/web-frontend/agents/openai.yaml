@@ -1,0 +1,4 @@
+interface:
+  display_name: "Web Frontend"
+  short_description: "Implement and review frontend data flow, lifecycles and failure resilience"
+  default_prompt: "Use $web-frontend to trace the requested frontend data flow, refresh lifecycle and error-handling contracts, follow the project's conventions and verify affected invariants within scope."

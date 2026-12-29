@@ -37,7 +37,7 @@ One logical update alone provides no basis for adding transactions, compensation
 - A custom error needs an existing consumer that acts on the distinction.
 - Locking or revision state needs a demonstrated coordination requirement.
 
-Catch, translate, suppress or continue only where this layer owns required cleanup, cancellation, recovery, observability or an external error contract.
+Catch, translate, suppress or continue only where this layer owns required cleanup, cancellation, recovery, observability or an external error contract. Do not collapse request or business failures and legitimate empty results into the same fallback value (such as `[]` or `null`) just to shorten code or remove branches, especially when a refresh can overwrite already-displayed state.
 
 ### Source and trust
 
